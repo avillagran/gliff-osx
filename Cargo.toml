@@ -1,0 +1,40 @@
+[package]
+name = "gliff-osx"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Native macOS server implementing the Gliff remote desktop protocol (4:4:4 Metal + VideoToolbox GPU + CPU fallback + embedded SSH)"
+repository = "https://github.com/avillagran/gliff-osx"
+readme = "README.md"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[dependencies]
+# Core Gliff protocol, transport, and software fallback crates from upstream omacom/gliff
+gliff-proto = { git = "https://github.com/omacom/gliff", tag = "v0.4.1" }
+gliff-transport = { git = "https://github.com/omacom/gliff", tag = "v0.4.1" }
+gliff-sw = { git = "https://github.com/omacom/gliff", tag = "v0.4.1" }
+
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt", "macros", "io-util", "net", "sync", "time", "io-std", "fs"] }
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+
+# Embedded SSH server (pure Rust + ring, no macOS Remote Login / sshd required)
+russh = { version = "0.63", default-features = false, features = ["ring", "rsa"] }
+rand = "0.10"
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
