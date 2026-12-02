@@ -38,7 +38,7 @@ jobs:
       - run: cargo test --locked
 
   check-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -56,7 +56,7 @@ jobs:
   release:
     needs: [fmt, check-linux, check-macos]
     if: github.ref_type == 'tag'
-    runs-on: macos-14
+    runs-on: macos-latest
     permissions:
       contents: write
     env:
