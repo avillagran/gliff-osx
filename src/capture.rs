@@ -217,6 +217,7 @@ mod mac {
     // compute pipelines, and a `CVMetalTextureCache`; Apple documents `MTLDevice`
     // and `MTLCommandQueue` as thread-safe.
     unsafe impl Send for MetalInner {}
+    // SAFETY: `GliffMetalState` is shared read-only via `Arc` across Metal threads.
     unsafe impl Sync for MetalInner {}
 
     impl Drop for MetalInner {
@@ -286,6 +287,7 @@ mod mac {
     // SAFETY: `CVPixelBufferRef` is a CoreFoundation reference-counted object whose
     // retain/release and read-only Metal/VideoToolbox consumption are thread-safe.
     unsafe impl Send for PixelBufferHandle {}
+    // SAFETY: `PixelBufferHandle` only exposes read-only access to the immutable CVPixelBuffer.
     unsafe impl Sync for PixelBufferHandle {}
 
     impl PixelBufferHandle {
@@ -412,6 +414,7 @@ mod mac {
 
     // SAFETY: `stream` is only mutated under its Mutex during construction and Drop.
     unsafe impl Send for SharedFeed {}
+    // SAFETY: All interior state in `SharedFeed` is synchronized via `Mutex` and `Condvar`.
     unsafe impl Sync for SharedFeed {}
 
     impl Drop for SharedFeed {

@@ -601,7 +601,9 @@ void *gliff_sc_stream_start(
         cfg.height = height;
         cfg.pixelFormat = kCVPixelFormatType_32BGRA;
         cfg.showsCursor = NO;
-        cfg.capturesAudio = NO;
+        if (@available(macOS 13.0, *)) {
+            cfg.capturesAudio = NO;
+        }
         cfg.queueDepth = 3;
         cfg.colorSpaceName = kCGColorSpaceSRGB;
         cfg.minimumFrameInterval = CMTimeMake(1, max_fps > 0 ? (int32_t)max_fps : 60);

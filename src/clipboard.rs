@@ -500,13 +500,12 @@ mod mac {
                 mime_types.push("text/uri-list".into());
             }
 
-            if !mime_types.is_empty() || !files.is_empty() {
-                if tx
+            if (!mime_types.is_empty() || !files.is_empty())
+                && tx
                     .send(LocalClipboardEvent::Changed { mime_types, files })
                     .is_err()
-                {
-                    break;
-                }
+            {
+                break;
             }
         }
     }

@@ -231,11 +231,13 @@ mod macos_gpu {
                 bail!("{}", c_buf_to_string(&err_buf));
             }
 
-            // SAFETY: `main_buf` and `aux_buf` were populated by `gliff_vt_encoder_encode`.
+            // SAFETY: `main_buf` was populated by `gliff_vt_encoder_encode`.
             let raw_main = unsafe { main_buf.into_vec() };
             let raw_aux = if self.dual {
+                // SAFETY: `aux_buf` was populated by `gliff_vt_encoder_encode` in dual mode.
                 Some(unsafe { aux_buf.into_vec() })
             } else {
+                // SAFETY: `aux_buf` is either null or owned by us; safe to free once.
                 unsafe { macos_ffi::gliff_buf_free(aux_buf) };
                 None
             };

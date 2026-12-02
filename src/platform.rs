@@ -109,6 +109,7 @@ pub enum CaptureEvent {
         visible: bool,
     },
     /// Output resolution or scale changed; new monitor geometry attached.
+    #[allow(dead_code)]
     MonitorChanged(MonitorInfo),
     Stopped,
     Error(String),
@@ -185,8 +186,9 @@ pub struct MacPermissions {
 #[cfg(target_os = "macos")]
 pub fn check_permissions() -> MacPermissions {
     MacPermissions {
-        // SAFETY: Stateless macOS TCC preflight C calls in `native/macos_bridge.m`.
+        // SAFETY: Stateless macOS Screen Recording TCC preflight C call.
         screen_recording: unsafe { crate::macos_ffi::gliff_has_screen_capture_access() != 0 },
+        // SAFETY: Stateless macOS Accessibility TCC preflight C call.
         accessibility: unsafe { crate::macos_ffi::gliff_has_accessibility_access(0) != 0 },
     }
 }
@@ -202,8 +204,9 @@ pub fn check_permissions() -> MacPermissions {
 /// Trigger macOS Screen Recording and Accessibility permission prompts if missing.
 #[cfg(target_os = "macos")]
 pub fn request_permissions() -> MacPermissions {
-    // SAFETY: Stateless macOS TCC request C calls in `native/macos_bridge.m`.
+    // SAFETY: Stateless macOS Screen Recording TCC prompt C call.
     let screen_recording = unsafe { crate::macos_ffi::gliff_request_screen_capture_access() != 0 };
+    // SAFETY: Stateless macOS Accessibility TCC prompt C call.
     let accessibility = unsafe { crate::macos_ffi::gliff_has_accessibility_access(1) != 0 };
     MacPermissions {
         screen_recording,
