@@ -26,7 +26,7 @@ Text stays sharp. Just like Gliff on Linux, `gliff-osx` sends full-resolution co
 curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install.sh | bash
 ```
 
-**Full-fork install** (includes Andrés's patches to use this Mac as an **additional monitor** from Linux via `--stdio --fullscreen`, **edge-control** `--control <side>`, **automatic SSH credential saving** & changed host-key update prompt, plus **RDP / RustDesk / VNC** support):
+**Full-fork install** (includes Andrés's patches: **native macOS keyboard & mouse edge-control** buttons via CoreGraphics `CGEventTap`, using this Mac as an **additional monitor** from Linux via `--stdio --fullscreen`, **edge-control receiver** `--control <side>`, **automatic SSH credential saving** & changed host-key update prompt, plus **RDP / RustDesk / VNC** support):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install-full.sh | bash
@@ -43,6 +43,8 @@ curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/i
 On first install, enable **GliffOSX** in both:
 - **System Settings → Privacy & Security → Screen & System Audio Recording**
 - **System Settings → Privacy & Security → Accessibility**
+
+If you use the **mouse edge-control button** in `Gliff.app` (full fork) to control another machine's keyboard and mouse from this Mac, also enable **Gliff** in **System Settings → Privacy & Security → Accessibility**.
 
 Then restart the agent:
 
@@ -112,7 +114,7 @@ ssh mac status     # Show version, PID, Screen Recording & Accessibility TCC sta
 | --- | --- |
 | `--install` | Install `/Applications/GliffOSX.app` (with icon & menu bar tray), ad-hoc sign, and load the `LaunchAgent`. |
 | `--install-client` | Download and install the standalone macOS `Gliff.app` client and `gliff` CLI wrapper (can be combined with `--install`). |
-| `--full-client` | With `--install-client`, install the full-fork `Gliff.app` client (`v0.4.3-full`: `--stdio --fullscreen`, automatic SSH save, RDP/RustDesk/VNC). |
+| `--full-client` | With `--install-client`, install the full-fork `Gliff.app` client (`v0.4.3-full`: macOS edge-control buttons, `--stdio --fullscreen`, automatic SSH save, RDP/RustDesk/VNC). |
 | `--uninstall` | Unload the `LaunchAgent` and remove `/Applications/GliffOSX.app` and symlink. |
 | `--no-tray` | Disable the macOS menu bar status icon (run headless in SSH server mode). |
 | `--control <side>` | Edge-control mode (`left`, `right`, `above`, `below`): input + clipboard only, no video. |

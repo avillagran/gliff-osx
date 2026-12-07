@@ -32,6 +32,8 @@ if [[ "$server_only" != true ]]; then
     if [[ "$full_client" == true || "$full_client" == 1 ]]; then
         install_args+=(--full-client)
     fi
+    # Close any running Gliff client so the upgraded bundle takes effect cleanly.
+    pkill -x gliff-bin 2>/dev/null || true
 fi
 
 server_url=${GLIFF_OSX_URL:-"https://github.com/avillagran/gliff-osx/releases/latest/download/gliff-osx"}
