@@ -46,4 +46,4 @@ if [[ "$server_only" != true ]]; then
     fi
 fi
 
-"$stage/gliff-osx" "${install_args[@]}" "${extra_args[@]}"
+"$stage/gliff-osx" "${install_args[@]}" ${extra_args[@]+"${extra_args[@]}"}
