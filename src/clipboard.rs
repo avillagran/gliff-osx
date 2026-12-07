@@ -435,7 +435,8 @@ mod mac {
 
     #[derive(Clone)]
     pub struct MacClipboard {
-        inner: Arc<Inner>,
+        /// Keeps the clipboard polling thread's shared state alive for this handle.
+        _inner: Arc<Inner>,
     }
 
     impl MacClipboard {
@@ -452,7 +453,7 @@ mod mac {
                 .spawn(move || poll_loop(initial_count, inner_c, tx))
                 .context("spawn macOS clipboard thread")?;
             *inner.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-            Ok(Self { inner })
+            Ok(Self { _inner: inner })
         }
 
         pub fn write_text(&self, data: &[u8]) {

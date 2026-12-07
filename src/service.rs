@@ -340,6 +340,7 @@ mod mac {
         let app_dir = if std::fs::OpenOptions::new()
             .create(true)
             .write(true)
+            .truncate(true)
             .open("/Applications/.gliff-write-probe")
             .is_ok()
         {
