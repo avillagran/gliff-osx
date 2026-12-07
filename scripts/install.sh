@@ -16,16 +16,23 @@ fail() { printf 'gliff-osx install: %s\n' "$*" >&2; exit 1; }
 
 server_only=false
 full_client=${GLIFF_FULL_CLIENT:-false}
-extra_args=()
+install_args=(--install)
 
 while (($# > 0)); do
     case "$1" in
         --server-only) server_only=true ;;
         --full|--full-client) full_client=true ;;
-        *) extra_args+=("$1") ;;
+        *) install_args+=("$1") ;;
     esac
     shift
 done
+
+if [[ "$server_only" != true ]]; then
+    install_args+=(--install-client)
+    if [[ "$full_client" == true || "$full_client" == 1 ]]; then
+        install_args+=(--full-client)
+    fi
+fi
 
 server_url=${GLIFF_OSX_URL:-"https://github.com/avillagran/gliff-osx/releases/latest/download/gliff-osx"}
 stage=$(mktemp -d "${TMPDIR:-/tmp}/gliff-osx-install.XXXXXXXX")
@@ -38,12 +45,4 @@ if command -v xattr >/dev/null 2>&1; then
     xattr -d com.apple.quarantine "$stage/gliff-osx" 2>/dev/null || true
 fi
 
-install_args=(--install)
-if [[ "$server_only" != true ]]; then
-    install_args+=(--install-client)
-    if [[ "$full_client" == true || "$full_client" == 1 ]]; then
-        install_args+=(--full-client)
-    fi
-fi
-
-"$stage/gliff-osx" "${install_args[@]}" ${extra_args[@]+"${extra_args[@]}"}
+"$stage/gliff-osx" "${install_args[@]}"
