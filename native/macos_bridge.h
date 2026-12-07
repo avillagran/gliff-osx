@@ -159,6 +159,7 @@ void gliff_tray_menu_add_item(
 void gliff_tray_menu_add_separator(void);
 void gliff_open_url(const char *url);
 void gliff_open_path(const char *path);
+void gliff_show_client_window(void);
 void gliff_notify_info(const char *title, const char *message, uint32_t timeout_secs);
 
 #ifdef __cplusplus

@@ -29,6 +29,8 @@ mod mac {
     const ACTION_OPEN_LOG: i32 = 6;
     const ACTION_RESTART_SERVER: i32 = 7;
     const ACTION_QUIT: i32 = 8;
+    const ACTION_SHOW_CLIENT_WINDOW: i32 = 9;
+    const ACTION_NEW_CLIENT_WINDOW: i32 = 10;
 
     static TRAY_ACTIVE: AtomicBool = AtomicBool::new(false);
     static CLIENT_INSTALLING: AtomicBool = AtomicBool::new(false);
@@ -74,6 +76,20 @@ mod mac {
                 macos_ffi::gliff_open_path(c_path.as_ptr());
             }
         }
+    }
+
+    fn client_is_running() -> bool {
+        Command::new("/usr/bin/pgrep")
+            .args(["-x", "gliff-bin"])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn open_new_client_instance(app_path: &std::path::Path) {
+        let _ = Command::new("/usr/bin/open")
+            .arg("-n")
+            .arg(app_path)
+            .spawn();
     }
 
     fn refresh_badge(status: &ServerStatus) {
@@ -192,12 +208,17 @@ mod mac {
         add_separator();
 
         if status::find_gliff_client_app().is_some() {
-            add_menu_item(
-                "Open Gliff Client…",
-                ACTION_OPEN_OR_INSTALL_CLIENT,
-                true,
-                false,
-            );
+            if client_is_running() {
+                add_menu_item("Show Gliff Window", ACTION_SHOW_CLIENT_WINDOW, true, false);
+                add_menu_item("New Gliff Window", ACTION_NEW_CLIENT_WINDOW, true, false);
+            } else {
+                add_menu_item(
+                    "Open Gliff Client…",
+                    ACTION_OPEN_OR_INSTALL_CLIENT,
+                    true,
+                    false,
+                );
+            }
         } else if CLIENT_INSTALLING.load(Ordering::Acquire) {
             add_menu_item("Installing Gliff Client…", 0, false, false);
         } else {
@@ -246,6 +267,17 @@ mod mac {
                 open_url(
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
                 );
+            }
+            ACTION_SHOW_CLIENT_WINDOW => {
+                // SAFETY: Posts distributed show notification & activates running Gliff.app.
+                unsafe {
+                    macos_ffi::gliff_show_client_window();
+                }
+            }
+            ACTION_NEW_CLIENT_WINDOW => {
+                if let Some(app_path) = status::find_gliff_client_app() {
+                    open_new_client_instance(&app_path);
+                }
             }
             ACTION_OPEN_OR_INSTALL_CLIENT => {
                 if let Some(app_path) = status::find_gliff_client_app() {

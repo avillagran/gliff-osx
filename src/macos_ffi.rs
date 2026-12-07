@@ -186,6 +186,7 @@ extern "C" {
     pub fn gliff_tray_menu_add_separator();
     pub fn gliff_open_url(url: *const c_char);
     pub fn gliff_open_path(path: *const c_char);
+    pub fn gliff_show_client_window();
     pub fn gliff_notify_info(title: *const c_char, message: *const c_char, timeout_secs: u32);
 }
 

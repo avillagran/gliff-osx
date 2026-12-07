@@ -1844,6 +1844,29 @@ void gliff_open_path(const char *path) {
     });
 }
 
+void gliff_show_client_window(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            // Wake any Gliff client currently minimized to the menu bar tray.
+            [[NSDistributedNotificationCenter defaultCenter]
+                postNotificationName:@"com.omacom.gliff.showWindow"
+                              object:nil
+                            userInfo:nil
+                  deliverImmediately:YES];
+
+            // Also bring any visible running Gliff client window to the front.
+            NSArray<NSRunningApplication *> *apps =
+                [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.omacom.gliff"];
+            for (NSRunningApplication *app in apps) {
+                #pragma clang diagnostic push
+                #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+                [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+                #pragma clang diagnostic pop
+            }
+        }
+    });
+}
+
 void gliff_notify_info(const char *title, const char *message, uint32_t timeout_secs) {
     @autoreleasepool {
         if (!title || !message) return;
