@@ -47,4 +47,10 @@ if command -v xattr >/dev/null 2>&1; then
     xattr -d com.apple.quarantine "$stage/gliff-osx" 2>/dev/null || true
 fi
 
+# Stop any previously running gliff-osx server cleanly so port 2222 is free
+# before the upgraded LaunchAgent bootstraps.
+launchctl bootout "gui/$(id -u)/com.avillagran.gliff-osx" 2>/dev/null || true
+pkill -x gliff-osx 2>/dev/null || true
+sleep 0.5
+
 "$stage/gliff-osx" "${install_args[@]}"
