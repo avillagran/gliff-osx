@@ -11,40 +11,40 @@ Text stays sharp. Just like Gliff on Linux, `gliff-osx` sends full-resolution co
 - **4:4:4 GPU video by default:** Zero-copy `ScreenCaptureKit` (`IOSurface` / `CVPixelBuffer`) → Metal compute shader ([`shaders/split.metal`](shaders/split.metal)) → dual `VideoToolbox` hardware H.264 encoders (`High` profile, CABAC, zero B-frames), with automatic OpenH264 CPU fallback.
 - **Single-binary embedded SSH server:** Pure Rust (`russh`), public-key auth only, running directly in the user's Aqua desktop session.
 - **One-click approval for new Linux machines:** When a new SSH key connects, macOS displays a native confirmation alert (`CFUserNotificationDisplayAlert`) with the source IP and SHA-256 fingerprint (defaults to **Deny**, auto-denies in 45 s). Click **Allow** once to save it to `authorized_keys` — or disable prompts with `--no-prompt-new-keys`.
-- **TCC-friendly `.app` bundle, icon & macOS menu bar tray:** `--install` builds `/Applications/GliffOSX.app` (with Gliff's `.icns` icon, `LSUIElement` menu-bar status item, and ad-hoc signing so macOS remembers Screen Recording & Accessibility permissions) and loads `~/Library/LaunchAgents/com.avillagran.gliff-osx.plist` so it starts at login. Click the menu bar icon to inspect live connections, grant permissions, copy SSH config, view logs, or launch the Gliff client.
-- **External monitor & edge-control support:** Works with [`avillagran/gliff`](https://github.com/avillagran/gliff)'s full-fork patches: accepts `--control <side>` (drive this Mac's mouse, keyboard & clipboard from another machine's screen edge with zero video overhead) and relays `use-as-screen` (`gliff --stdio --fullscreen`) so a Linux Hyprland desktop can use your Mac as an additional monitor over port `2222`.
+- **Single unified, Developer-ID-signed `/Applications/Gliff.app`:** The full macOS installer ships **one** app bundle (`/Applications/Gliff.app`, `com.omacom.gliff`) containing both the GTK4 client (`gliff`) and the embedded macOS SSH server + menu bar tray (`gliff-osx`). One icon in `/Applications`, one Accessibility & Screen Recording entry in System Settings, and a stable Developer ID signature (`TeamIdentifier=2Q24AA49X5`) so macOS remembers your permissions across upgrades.
+- **External monitor, native macOS edge-control & system shortcut capture:** Works with [`avillagran/gliff`](https://github.com/avillagran/gliff)'s full-fork patches: drive another machine's keyboard & mouse across your Mac's screen edges (`CGEventTap`, works even unfocused or minimized to the menu bar tray with **Show Window** / **New Window**), capture `Cmd+Space` (`Super+Space`) & system shortcuts inside the viewer window, accept `--control <side>` as a receiver, and relay `use-as-screen` (`gliff --stdio --fullscreen`) over port `2222`.
 - **Multi-monitor, Retina scaling, combined desktop, and simultaneous clients:** Open individual displays (`mac`, `2@mac`, `display2@mac`), composite every monitor (even mixed Retina + 1× DPI) into one continuous virtual desktop (`all@mac`), or connect multiple Linux machines at once through a shared per-display `ScreenCaptureKit` hub.
 - **Native input, hardware cursor, and bidirectional clipboard:** Linux evdev → macOS `CGKeyCode` (`Command`/`Option`/`Control` flags, drag events, multi-click streaks, smooth/discrete scroll), `NSCursor` hardware shapes, and `NSPasteboard` sync (UTF-8 text, PNG/TIFF images, and files).
 
 ## Install
 
-### macOS — One-line installers (Universal Apple Silicon + Intel, macOS 12.3+)
+### macOS — One-line installers (macOS 12.3+)
 
-**Standard install** (macOS server `GliffOSX.app` with icon + menu bar tray + standard cross-platform `Gliff.app` client):
+**Recommended — Unified signed install (`Gliff.app` client + server in one app, Developer ID signed):**
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install.sh | bash
-```
-
-**Full-fork install** (includes Andrés's patches: **native macOS keyboard & mouse edge-control** buttons via CoreGraphics `CGEventTap`, using this Mac as an **additional monitor** from Linux via `--stdio --fullscreen`, **edge-control receiver** `--control <side>`, **automatic SSH credential saving** & changed host-key update prompt, plus **RDP / RustDesk / VNC** support):
+Installs a single `/Applications/Gliff.app` containing both the full-fork client (native macOS keyboard & mouse edge control, minimize-to-tray with **Show Window** / **New Window**, `Cmd+Space` / `Super+Space` capture, `--stdio --fullscreen`, automatic SSH credential saving, RDP / RustDesk / VNC) and the native macOS SSH server + menu bar tray (`gliff-osx`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install-full.sh | bash
 ```
 
-**Server only** (skip installing `Gliff.app` client):
+**Standard upstream client + server:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install.sh | bash
+```
+
+**Server only** (skip installing `Gliff.app` client; installs standalone `/Applications/GliffOSX.app`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install.sh | bash -s -- --server-only
 ```
 
-`--install` installs `/Applications/GliffOSX.app` (with `gliff.icns` icon and menu bar status item), symlinks `gliff-osx` into `/usr/local/bin` (or `~/.local/bin`), writes and loads `~/Library/LaunchAgents/com.avillagran.gliff-osx.plist`, and checks macOS privacy permissions.
+`--install` hosts `gliff-osx` inside `/Applications/Gliff.app/Contents/MacOS/gliff-osx` (preserving its Developer ID signature and removing any legacy `/Applications/GliffOSX.app`), installs `gliff` and `gliff-osx` into `/usr/local/bin` (or `~/.local/bin`), writes and loads `~/Library/LaunchAgents/com.avillagran.gliff-osx.plist`, and checks macOS privacy permissions.
 
-On first install, enable **GliffOSX** in both:
-- **System Settings → Privacy & Security → Screen & System Audio Recording**
-- **System Settings → Privacy & Security → Accessibility**
-
-If you use the **mouse edge-control button** in `Gliff.app` (full fork) to control another machine's keyboard and mouse from this Mac, also enable **Gliff** in **System Settings → Privacy & Security → Accessibility**.
+On first install, enable **Gliff** in both:
+- **System Settings → Privacy & Security → Accessibility** (for edge control, `Cmd+Space` capture, and remote input)
+- **System Settings → Privacy & Security → Screen & System Audio Recording** (to stream your Mac's screen to Linux)
 
 Then restart the agent:
 
@@ -135,6 +135,14 @@ Requires macOS 12.3+, Xcode Command Line Tools (`xcode-select --install`), and R
 
 ```bash
 cargo build --release --locked
+```
+
+### Local Developer ID signing (maintainers, no repo secrets)
+
+To sign and upload the unified `Gliff.app` bundle locally using your macOS Keychain `Developer ID Application` certificate:
+
+```bash
+./scripts/sign-macos-release.sh --bundle-server target/release/gliff-osx
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the video pipeline, Metal compute shader, shared capture hub, and security model.
