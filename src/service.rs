@@ -190,8 +190,104 @@ mod mac {
         Ok(())
     }
 
+    fn bundle_is_non_adhoc_signed(app_dir: &Path) -> bool {
+        let verify = Command::new("codesign")
+            .args(["--verify", "--strict"])
+            .arg(app_dir)
+            .output();
+        if !verify.is_ok_and(|o| o.status.success()) {
+            return false;
+        }
+        let info = Command::new("codesign")
+            .args(["-dvv"])
+            .arg(app_dir)
+            .output();
+        match info {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stderr);
+                !text.contains("Signature=adhoc") && text.contains("TeamIdentifier=")
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn symlink_gliff_osx_cli(bin_path: &Path) {
+        let link_candidates = [
+            Some(PathBuf::from("/usr/local/bin/gliff-osx")),
+            dirs::home_dir().map(|h| h.join(".local/bin/gliff-osx")),
+        ];
+        for cand in link_candidates.into_iter().flatten() {
+            if let Some(parent) = cand.parent() {
+                if std::fs::create_dir_all(parent).is_ok() {
+                    let _ = std::fs::remove_file(&cand);
+                    if std::os::unix::fs::symlink(bin_path, &cand).is_ok() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     fn install_app_bundle() -> Result<PathBuf> {
         let current_exe = std::env::current_exe().context("resolve current executable path")?;
+
+        // Unified single-app layout: when Gliff.app is installed, host gliff-osx
+        // inside Gliff.app/Contents/MacOS/gliff-osx so macOS shows ONE app, ONE
+        // Developer ID signature, and ONE Accessibility/Screen Recording entry.
+        if let Some(gliff_app) = crate::status::find_gliff_client_app() {
+            let macos = gliff_app.join("Contents").join("MacOS");
+            let bin_path = macos.join("gliff-osx");
+            let same_file =
+                std::fs::canonicalize(&current_exe).ok() == std::fs::canonicalize(&bin_path).ok();
+            let keep_prebundled_signed =
+                !same_file && bin_path.is_file() && bundle_is_non_adhoc_signed(&gliff_app);
+
+            if !same_file && !keep_prebundled_signed {
+                let staged = macos.join("gliff-osx.new");
+                let backup = macos.join("gliff-osx.old");
+                std::fs::copy(&current_exe, &staged).with_context(|| {
+                    format!("stage {} -> {}", current_exe.display(), staged.display())
+                })?;
+                std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+                if bin_path.exists() {
+                    let _ = std::fs::remove_file(&backup);
+                    std::fs::rename(&bin_path, &backup)?;
+                }
+                if let Err(e) = std::fs::rename(&staged, &bin_path) {
+                    if backup.exists() {
+                        let _ = std::fs::rename(&backup, &bin_path);
+                    }
+                    return Err(e).context("atomic swap of gliff-osx binary inside Gliff.app");
+                }
+                let _ = std::fs::remove_file(&backup);
+
+                // Re-sign ad-hoc so the bundle stays valid on disk (maintainers can
+                // re-sign with Developer ID via scripts/sign-macos-release.sh).
+                let _ = Command::new("codesign")
+                    .args(["--force", "--deep", "--sign", "-"])
+                    .arg(&gliff_app)
+                    .status();
+                let _ = Command::new("touch").arg(&gliff_app).status();
+            }
+
+            // Clean up any legacy separate GliffOSX.app so only Gliff.app remains.
+            for legacy in [
+                Some(PathBuf::from(APP_BUNDLE_PATH)),
+                dirs::home_dir().map(|h| h.join("Applications/GliffOSX.app")),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if legacy.exists() {
+                    let _ = std::fs::remove_dir_all(&legacy);
+                }
+            }
+
+            symlink_gliff_osx_cli(&bin_path);
+            return Ok(bin_path);
+        }
+
+        // Fallback (--server-only without Gliff.app): install standalone GliffOSX.app.
         let app_dir = PathBuf::from(APP_BUNDLE_PATH);
         let contents_dir = app_dir.join("Contents");
         let macos_dir = contents_dir.join("MacOS");
@@ -259,21 +355,7 @@ mod mac {
         // Nudge Finder/LaunchServices to refresh the bundle icon cache.
         let _ = Command::new("touch").arg(&target_base).status();
 
-        // Convenience CLI symlink in /usr/local/bin or ~/.local/bin.
-        let link_candidates = [
-            Some(PathBuf::from("/usr/local/bin/gliff-osx")),
-            dirs::home_dir().map(|h| h.join(".local/bin/gliff-osx")),
-        ];
-        for cand in link_candidates.into_iter().flatten() {
-            if let Some(parent) = cand.parent() {
-                if std::fs::create_dir_all(parent).is_ok() {
-                    let _ = std::fs::remove_file(&cand);
-                    if std::os::unix::fs::symlink(&bin_path, &cand).is_ok() {
-                        break;
-                    }
-                }
-            }
-        }
+        symlink_gliff_osx_cli(&bin_path);
 
         Ok(bin_path)
     }

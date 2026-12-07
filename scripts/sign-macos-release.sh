@@ -18,6 +18,7 @@ fail() { printf 'sign-macos-release: %s\n' "$*" >&2; exit 1; }
 [[ $(uname -s) == Darwin ]] || fail 'run this script on macOS'
 
 app_src="/Applications/Gliff.app"
+server_bin=""
 tag="v0.4.3-full"
 repo="avillagran/gliff"
 upload=true
@@ -25,6 +26,7 @@ upload=true
 while (($# > 0)); do
     case "$1" in
         --app) app_src="${2:?missing --app value}"; shift 2 ;;
+        --bundle-server) server_bin="${2:?missing --bundle-server value}"; shift 2 ;;
         --tag) tag="${2:?missing --tag value}"; shift 2 ;;
         --repo) repo="${2:?missing --repo value}"; shift 2 ;;
         --no-upload) upload=false; shift ;;
@@ -47,6 +49,10 @@ trap 'rm -rf -- "$stage"' EXIT
 
 app="$stage/Gliff.app"
 ditto "$app_src" "$app"
+if [[ -n "$server_bin" ]]; then
+    [[ -f "$server_bin" ]] || fail "server binary not found: $server_bin"
+    install -m 755 "$server_bin" "$app/Contents/MacOS/gliff-osx"
+fi
 xattr -cr "$app" 2>/dev/null || true
 
 sign_one() {
@@ -66,6 +72,11 @@ done < <(find "$app/Contents/Frameworks" -type f -name '*.dylib' -print0 2>/dev/
 if [[ -f "$app/Contents/MacOS/gliff-bin" ]]; then
     printf 'Signing gliff-bin...\n'
     sign_one "$app/Contents/MacOS/gliff-bin"
+fi
+
+if [[ -f "$app/Contents/MacOS/gliff-osx" ]]; then
+    printf 'Signing gliff-osx...\n'
+    sign_one "$app/Contents/MacOS/gliff-osx"
 fi
 
 printf 'Signing Gliff.app bundle...\n'
@@ -94,8 +105,9 @@ printf 'Created signed archive: %s (%s)\n' "$archive" "$(du -h "$archive" | awk 
 if [[ "$app_src" == "/Applications/Gliff.app" ]]; then
     printf 'Updating local /Applications/Gliff.app with signed bundle...\n'
     pkill -x gliff-bin 2>/dev/null || true
+    pkill -x gliff-osx 2>/dev/null || true
     sleep 0.5
-    rm -rf /Applications/Gliff.app
+    rm -rf /Applications/Gliff.app /Applications/GliffOSX.app
     ditto "$app" /Applications/Gliff.app
 fi
 

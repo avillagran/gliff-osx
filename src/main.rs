@@ -179,6 +179,10 @@ fn main() -> Result<()> {
     }
 
     if cli.install || cli.install_client {
+        if cli.install_client {
+            let dest = service::install_client(false, cli.full_client)?;
+            println!("Installed Gliff client at {}", dest.display());
+        }
         if cli.install {
             service::install(
                 &cli.ssh,
@@ -186,10 +190,6 @@ fn main() -> Result<()> {
                 prompt_new_keys,
                 cli.no_tray,
             )?;
-        }
-        if cli.install_client {
-            let dest = service::install_client(false, cli.full_client)?;
-            println!("Installed Gliff client at {}", dest.display());
         }
         return Ok(());
     }
