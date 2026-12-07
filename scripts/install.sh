@@ -47,6 +47,11 @@ if command -v xattr >/dev/null 2>&1; then
     xattr -d com.apple.quarantine "$stage/gliff-osx" 2>/dev/null || true
 fi
 
+old_gliff_cdhash=""
+if [[ "$server_only" != true && -d /Applications/Gliff.app ]]; then
+    old_gliff_cdhash=$(codesign -dvv /Applications/Gliff.app 2>&1 | awk -F= '/^CDHash=/{print $2; exit}' || true)
+fi
+
 # Stop any previously running gliff-osx server cleanly so port 2222 is free
 # before the upgraded LaunchAgent bootstraps.
 launchctl bootout "gui/$(id -u)/com.avillagran.gliff-osx" 2>/dev/null || true
@@ -54,3 +59,18 @@ pkill -x gliff-osx 2>/dev/null || true
 sleep 0.5
 
 "$stage/gliff-osx" "${install_args[@]}"
+
+if [[ "$server_only" != true && -d /Applications/Gliff.app ]]; then
+    if [[ -n "${GLIFF_CODESIGN_IDENTITY:-}" ]]; then
+        codesign --force --deep --sign "$GLIFF_CODESIGN_IDENTITY" /Applications/Gliff.app
+    fi
+    new_gliff_info=$(codesign -dvv /Applications/Gliff.app 2>&1 || true)
+    new_gliff_cdhash=$(printf '%s\n' "$new_gliff_info" | awk -F= '/^CDHash=/{print $2; exit}')
+    if printf '%s\n' "$new_gliff_info" | grep -q 'Signature=adhoc' &&
+        [[ -n "$old_gliff_cdhash" && -n "$new_gliff_cdhash" && "$old_gliff_cdhash" != "$new_gliff_cdhash" ]]; then
+        # Ad-hoc upgrades change CDHash; macOS keeps the toggle visually ON while
+        # rejecting the new binary (-67050) unless the stale TCC row is cleared.
+        tccutil reset Accessibility com.omacom.gliff 2>/dev/null || true
+        printf 'Note: Gliff.app was upgraded (ad-hoc signature changed). Re-enable Gliff once in System Settings -> Privacy & Security -> Accessibility.\n'
+    fi
+fi
