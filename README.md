@@ -11,7 +11,8 @@ Text stays sharp. Just like Gliff on Linux, `gliff-osx` sends full-resolution co
 - **4:4:4 GPU video by default:** Zero-copy `ScreenCaptureKit` (`IOSurface` / `CVPixelBuffer`) → Metal compute shader ([`shaders/split.metal`](shaders/split.metal)) → dual `VideoToolbox` hardware H.264 encoders (`High` profile, CABAC, zero B-frames), with automatic OpenH264 CPU fallback.
 - **Single-binary embedded SSH server:** Pure Rust (`russh`), public-key auth only, running directly in the user's Aqua desktop session.
 - **One-click approval for new Linux machines:** When a new SSH key connects, macOS displays a native confirmation alert (`CFUserNotificationDisplayAlert`) with the source IP and SHA-256 fingerprint (defaults to **Deny**, auto-denies in 45 s). Click **Allow** once to save it to `authorized_keys` — or disable prompts with `--no-prompt-new-keys`.
-- **TCC-friendly `.app` bundle & LaunchAgent:** `--install` builds `/Applications/GliffOSX.app` (menu-bar/background `LSUIElement` bundle, ad-hoc signed so macOS remembers Screen Recording & Accessibility permissions) and loads `~/Library/LaunchAgents/com.avillagran.gliff-osx.plist` so it starts at login.
+- **TCC-friendly `.app` bundle, icon & macOS menu bar tray:** `--install` builds `/Applications/GliffOSX.app` (with Gliff's `.icns` icon, `LSUIElement` menu-bar status item, and ad-hoc signing so macOS remembers Screen Recording & Accessibility permissions) and loads `~/Library/LaunchAgents/com.avillagran.gliff-osx.plist` so it starts at login. Click the menu bar icon to inspect live connections, grant permissions, copy SSH config, view logs, or launch the Gliff client.
+- **Built-in Gliff client installer:** `--install-client` installs the standalone macOS **`Gliff.app`** client (GTK4 + libadwaita) from [`avillagran/gliff`](https://github.com/avillagran/gliff) plus a `gliff` CLI wrapper so you can also connect *from* your Mac to Linux, Windows, or other macOS machines.
 - **Multi-monitor, Retina scaling, combined desktop, and simultaneous clients:** Open individual displays (`mac`, `2@mac`, `display2@mac`), composite every monitor (even mixed Retina + 1× DPI) into one continuous virtual desktop (`all@mac`), or connect multiple Linux machines at once through a shared per-display `ScreenCaptureKit` hub.
 - **Native input, hardware cursor, and bidirectional clipboard:** Linux evdev → macOS `CGKeyCode` (`Command`/`Option`/`Control` flags, drag events, multi-click streaks, smooth/discrete scroll), `NSCursor` hardware shapes, and `NSPasteboard` sync (UTF-8 text, PNG/TIFF images, and files).
 
@@ -19,13 +20,25 @@ Text stays sharp. Just like Gliff on Linux, `gliff-osx` sends full-resolution co
 
 ### macOS (one-line curl install or upgrade — Universal Apple Silicon + Intel)
 
-Run this in Terminal on your Mac (macOS 12.3+):
+Run this in Terminal on your Mac (macOS 12.3+) to install the server (menu bar tray + LaunchAgent):
 
 ```bash
 curl -fsSL https://github.com/avillagran/gliff-osx/releases/latest/download/gliff-osx -o /tmp/gliff-osx && chmod +x /tmp/gliff-osx && /tmp/gliff-osx --install
 ```
 
-`--install` installs `/Applications/GliffOSX.app`, symlinks `gliff-osx` into `/usr/local/bin` (or `~/.local/bin`), writes and loads `~/Library/LaunchAgents/com.avillagran.gliff-osx.plist`, and checks macOS privacy permissions.
+To install **both** the macOS server (`GliffOSX.app`) and the standalone macOS Gliff client (`Gliff.app`, so you can connect from this Mac to other machines too):
+
+```bash
+curl -fsSL https://github.com/avillagran/gliff-osx/releases/latest/download/gliff-osx -o /tmp/gliff-osx && chmod +x /tmp/gliff-osx && /tmp/gliff-osx --install --install-client
+```
+
+Or install only the standalone macOS Gliff client (`Gliff.app`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/avillagran/gliff/feat/cross-platform-client/scripts/install-macos.sh | bash
+```
+
+`--install` installs `/Applications/GliffOSX.app` (with `gliff.icns` icon and menu bar status item), symlinks `gliff-osx` into `/usr/local/bin` (or `~/.local/bin`), writes and loads `~/Library/LaunchAgents/com.avillagran.gliff-osx.plist`, and checks macOS privacy permissions.
 
 On first install, enable **GliffOSX** in both:
 - **System Settings → Privacy & Security → Screen & System Audio Recording**
@@ -97,8 +110,10 @@ ssh mac status     # Show version, PID, Screen Recording & Accessibility TCC sta
 
 | Flag | Description |
 | --- | --- |
-| `--install` | Install `/Applications/GliffOSX.app`, ad-hoc sign, and load the `LaunchAgent`. |
+| `--install` | Install `/Applications/GliffOSX.app` (with icon & menu bar tray), ad-hoc sign, and load the `LaunchAgent`. |
+| `--install-client` | Download and install the standalone macOS `Gliff.app` client and `gliff` CLI wrapper (can be combined with `--install`). |
 | `--uninstall` | Unload the `LaunchAgent` and remove `/Applications/GliffOSX.app` and symlink. |
+| `--no-tray` | Disable the macOS menu bar status icon (run headless in SSH server mode). |
 | `--check-permissions` | Print Screen Recording & Accessibility TCC status (prompting macOS if missing). |
 | `--add-key "<pubkey>"` | Add an OpenSSH public key to `authorized_keys` (can be combined with `--install`). |
 | `--no-prompt-new-keys` | Disable interactive macOS confirmation alerts for unknown SSH keys. |

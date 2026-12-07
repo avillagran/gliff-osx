@@ -54,6 +54,8 @@ impl GliffBuf {
 
 pub type GliffFrameCallback = extern "C" fn(*mut c_void, *mut c_void, u32, u32);
 pub type GliffStopCallback = extern "C" fn(*mut c_void, *const c_char);
+pub type GliffTrayMenuOpenCallback = extern "C" fn(*mut c_void);
+pub type GliffTrayActionCallback = extern "C" fn(*mut c_void, i32);
 
 extern "C" {
     pub fn gliff_buf_free(buf: GliffBuf);
@@ -155,12 +157,36 @@ extern "C" {
     ) -> i32;
 
     pub fn gliff_pb_change_count() -> i64;
+    pub fn gliff_pb_is_own_source() -> i32;
     pub fn gliff_pb_probe(has_text: *mut i32, has_png: *mut i32, out_files_nul: *mut GliffBuf);
     pub fn gliff_pb_read_text(out_text: *mut GliffBuf) -> i32;
     pub fn gliff_pb_read_png(out_png: *mut GliffBuf) -> i32;
-    pub fn gliff_pb_write_text(data: *const u8, len: usize) -> i64;
-    pub fn gliff_pb_write_png(data: *const u8, len: usize) -> i64;
-    pub fn gliff_pb_write_files(paths: *const *const c_char, count: usize) -> i64;
+    pub fn gliff_pb_write_text(data: *const u8, len: usize, mark_own_source: i32) -> i64;
+    pub fn gliff_pb_write_png(data: *const u8, len: usize, mark_own_source: i32) -> i64;
+    pub fn gliff_pb_write_files(
+        paths: *const *const c_char,
+        count: usize,
+        mark_own_source: i32,
+    ) -> i64;
+
+    pub fn gliff_tray_run(
+        on_menu_open: GliffTrayMenuOpenCallback,
+        on_action: GliffTrayActionCallback,
+        ctx: *mut c_void,
+    );
+    pub fn gliff_tray_stop();
+    pub fn gliff_tray_set_badge(active_sessions: i32, perms_ok: i32, tooltip: *const c_char);
+    pub fn gliff_tray_menu_clear();
+    pub fn gliff_tray_menu_add_item(
+        title: *const c_char,
+        action_id: i32,
+        enabled: i32,
+        checked: i32,
+    );
+    pub fn gliff_tray_menu_add_separator();
+    pub fn gliff_open_url(url: *const c_char);
+    pub fn gliff_open_path(path: *const c_char);
+    pub fn gliff_notify_info(title: *const c_char, message: *const c_char, timeout_secs: u32);
 }
 
 /// Convert a C error buffer filled by `macos_bridge.m` into a Rust `String`.

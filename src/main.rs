@@ -15,6 +15,8 @@ mod rate;
 mod service;
 mod session;
 mod ssh_server;
+mod status;
+mod tray;
 mod writer;
 
 use std::path::PathBuf;
@@ -69,9 +71,18 @@ struct Cli {
     #[arg(long)]
     install: bool,
 
+    /// Download and install the standalone macOS Gliff client (`Gliff.app`)
+    /// and `gliff` CLI wrapper (can be combined with `--install`).
+    #[arg(long)]
+    install_client: bool,
+
     /// Unload the `LaunchAgent` and remove `/Applications/GliffOSX.app`.
     #[arg(long)]
     uninstall: bool,
+
+    /// Disable the macOS menu bar status icon (run headless in SSH server mode).
+    #[arg(long)]
+    no_tray: bool,
 
     /// Check macOS Screen Recording and Accessibility permissions (prompting
     /// macOS to register the app if needed) and exit.
@@ -152,13 +163,25 @@ fn main() -> Result<()> {
     if let Some(key) = &cli.add_key {
         let path = ssh_server::add_authorized_key(key, cli.data_dir.as_deref())?;
         eprintln!("Authorized key saved to {}", path.display());
-        if !cli.install {
+        if !cli.install && !cli.install_client {
             return Ok(());
         }
     }
 
-    if cli.install {
-        return service::install(&cli.ssh, cli.data_dir.as_deref(), prompt_new_keys);
+    if cli.install || cli.install_client {
+        if cli.install {
+            service::install(
+                &cli.ssh,
+                cli.data_dir.as_deref(),
+                prompt_new_keys,
+                cli.no_tray,
+            )?;
+        }
+        if cli.install_client {
+            let dest = service::install_client(false)?;
+            println!("Installed Gliff client at {}", dest.display());
+        }
+        return Ok(());
     }
     if cli.uninstall {
         return service::uninstall();
@@ -255,15 +278,20 @@ fn main() -> Result<()> {
 
     // Default mode: embedded SSH server (`russh`) on a lightweight single-threaded
     // runtime (each active Gliff session spawns its own dedicated thread).
+    let resolved_data_dir = match cli.data_dir.clone() {
+        Some(d) => d,
+        None => platform::data_dir()?,
+    };
     let host_key_path = match cli.host_key {
         Some(p) => p,
-        None => ssh_server::SshOptions::default_host_key_path(cli.data_dir.as_deref())?,
+        None => ssh_server::SshOptions::default_host_key_path(Some(&resolved_data_dir))?,
     };
     let authorized_keys_paths = if cli.authorized_keys.is_empty() {
-        ssh_server::SshOptions::default_authorized_keys_paths(cli.data_dir.as_deref())
+        ssh_server::SshOptions::default_authorized_keys_paths(Some(&resolved_data_dir))
     } else {
         cli.authorized_keys
     };
+    let status = status::ServerStatus::new(cli.ssh.clone(), resolved_data_dir, cli.log_file);
     let opts = ssh_server::SshOptions {
         listen_addr: cli.ssh,
         host_key_path,
@@ -271,10 +299,84 @@ fn main() -> Result<()> {
         prompt_new_keys,
         base_session_cfg: cfg,
     };
+
+    #[cfg(target_os = "macos")]
+    if !cli.no_tray {
+        return run_ssh_with_tray(opts, status);
+    }
+
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    rt.block_on(ssh_server::run(opts))
+    rt.block_on(ssh_server::run(opts, status))
+}
+
+#[cfg(target_os = "macos")]
+fn run_ssh_with_tray(opts: ssh_server::SshOptions, status: status::ServerStatus) -> Result<()> {
+    use std::ffi::CString;
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::Arc;
+
+    let exit_code = Arc::new(AtomicI32::new(0));
+    let exit_code_srv = exit_code.clone();
+    let status_srv = status.clone();
+    let listen_label = opts.listen_addr.clone();
+
+    std::thread::Builder::new()
+        .name("gliff-ssh-server".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    tracing::error!(error = %e, "failed to create SSH server runtime");
+                    status_srv.set_error(e.to_string());
+                    exit_code_srv.store(1, Ordering::Release);
+                    tray::stop();
+                    return;
+                }
+            };
+            if let Err(e) = rt.block_on(ssh_server::run(opts, status_srv.clone())) {
+                let addr_in_use = e.chain().any(|c| {
+                    c.downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::AddrInUse)
+                });
+                if addr_in_use {
+                    tracing::info!(
+                        addr = %listen_label,
+                        "gliff-osx is already running on this address; exiting duplicate launch"
+                    );
+                    if let (Ok(title), Ok(msg)) = (
+                        CString::new("GliffOSX Already Running"),
+                        CString::new(format!(
+                            "Gliff Server is already listening on {listen_label}.\n\nUse the Gliff icon in the macOS menu bar to view status, permissions, or open the Gliff client."
+                        )),
+                    ) {
+                        // SAFETY: Valid NUL-terminated UTF-8 strings for CFUserNotificationDisplayNotice.
+                        unsafe {
+                            macos_ffi::gliff_notify_info(title.as_ptr(), msg.as_ptr(), 8);
+                        }
+                    }
+                    exit_code_srv.store(0, Ordering::Release);
+                } else {
+                    tracing::error!(error = %format!("{e:#}"), "SSH server exited with error");
+                    status_srv.set_error(format!("{e:#}"));
+                    exit_code_srv.store(1, Ordering::Release);
+                }
+                tray::stop();
+            }
+        })
+        .context("spawn SSH server thread")?;
+
+    tray::run_main_loop(status);
+
+    let code = exit_code.load(Ordering::Acquire);
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
 }
 
 async fn serve<R, W>(rd: R, wr: W, cfg: session::Config) -> Result<()>

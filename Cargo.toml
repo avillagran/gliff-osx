@@ -1,6 +1,6 @@
 [package]
 name = "gliff-osx"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Native macOS server implementing the Gliff remote desktop protocol (4:4:4 Metal + VideoToolbox GPU + CPU fallback + embedded SSH)"

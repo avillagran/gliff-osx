@@ -1439,9 +1439,26 @@ int32_t gliff_cursor_shape(
 // NSPasteboard clipboard
 // ---------------------------------------------------------------------------
 
+static NSPasteboardType const kGliffOwnSourceType = @"com.avillagran.gliff-osx.own-source";
+
+static void mark_pasteboard_own_source(NSPasteboard *pb) {
+    static const uint8_t marker = 1;
+    NSData *data = [NSData dataWithBytes:&marker length:1];
+    [pb addTypes:@[ kGliffOwnSourceType ] owner:nil];
+    [pb setData:data forType:kGliffOwnSourceType];
+}
+
 int64_t gliff_pb_change_count(void) {
     @autoreleasepool {
         return (int64_t)[NSPasteboard generalPasteboard].changeCount;
+    }
+}
+
+int32_t gliff_pb_is_own_source(void) {
+    @autoreleasepool {
+        NSArray<NSPasteboardType> *types = [NSPasteboard generalPasteboard].types;
+        if (!types) return 0;
+        return [types containsObject:kGliffOwnSourceType] ? 1 : 0;
     }
 }
 
@@ -1455,7 +1472,7 @@ void gliff_pb_probe(int32_t *has_text, int32_t *has_png, GliffBuf *out_files_nul
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         NSArray<NSPasteboardType> *types = pb.types;
-        if (!types) return;
+        if (!types || [types containsObject:kGliffOwnSourceType]) return;
 
         if (has_text && [types containsObject:NSPasteboardTypeString]) {
             *has_text = 1;
@@ -1521,29 +1538,35 @@ int32_t gliff_pb_read_png(GliffBuf *out_png) {
     }
 }
 
-int64_t gliff_pb_write_text(const uint8_t *data, size_t len) {
+int64_t gliff_pb_write_text(const uint8_t *data, size_t len, int32_t mark_own_source) {
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         NSString *s = [[NSString alloc] initWithBytes:data length:len encoding:NSUTF8StringEncoding];
         if (!s) return (int64_t)pb.changeCount;
         [pb clearContents];
         [pb setString:s forType:NSPasteboardTypeString];
+        if (mark_own_source) {
+            mark_pasteboard_own_source(pb);
+        }
         return (int64_t)pb.changeCount;
     }
 }
 
-int64_t gliff_pb_write_png(const uint8_t *data, size_t len) {
+int64_t gliff_pb_write_png(const uint8_t *data, size_t len, int32_t mark_own_source) {
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         NSData *d = [NSData dataWithBytes:data length:len];
         if (!d) return (int64_t)pb.changeCount;
         [pb clearContents];
         [pb setData:d forType:NSPasteboardTypePNG];
+        if (mark_own_source) {
+            mark_pasteboard_own_source(pb);
+        }
         return (int64_t)pb.changeCount;
     }
 }
 
-int64_t gliff_pb_write_files(const char *const *paths, size_t count) {
+int64_t gliff_pb_write_files(const char *const *paths, size_t count, int32_t mark_own_source) {
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:count];
@@ -1559,6 +1582,289 @@ int64_t gliff_pb_write_files(const char *const *paths, size_t count) {
         }
         [pb clearContents];
         [pb writeObjects:urls];
+        if (mark_own_source) {
+            mark_pasteboard_own_source(pb);
+        }
         return (int64_t)pb.changeCount;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Menu bar status item (NSStatusItem + NSMenu) & desktop helpers
+// ---------------------------------------------------------------------------
+
+static NSImage *create_gliff_menubar_icon(void) {
+    NSSize size = NSMakeSize(18.0, 18.0);
+    NSImage *img = [NSImage imageWithSize:size
+                                  flipped:NO
+                           drawingHandler:^BOOL(NSRect dstRect) {
+        (void)dstRect;
+        [[NSColor blackColor] setStroke];
+        [[NSColor blackColor] setFill];
+
+        // Monitor bezel (rounded rectangle matching Gliff's screen silhouette).
+        NSBezierPath *screen = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(1.5, 5.2, 15.0, 10.8)
+                                                               xRadius:2.2
+                                                               yRadius:2.2];
+        [screen setLineWidth:1.6];
+        [screen stroke];
+
+        // Monitor stand neck and base.
+        NSRectFill(NSMakeRect(8.1, 2.7, 1.8, 2.5));
+        NSBezierPath *base = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(5.2, 1.4, 7.6, 1.5)
+                                                             xRadius:0.75
+                                                             yRadius:0.75];
+        [base fill];
+
+        // Crisp pointer cursor inside the monitor screen.
+        NSBezierPath *ptr = [NSBezierPath bezierPath];
+        [ptr moveToPoint:NSMakePoint(7.2, 13.7)];
+        [ptr lineToPoint:NSMakePoint(7.2, 7.6)];
+        [ptr lineToPoint:NSMakePoint(9.0, 9.2)];
+        [ptr lineToPoint:NSMakePoint(10.3, 7.2)];
+        [ptr lineToPoint:NSMakePoint(11.6, 7.9)];
+        [ptr lineToPoint:NSMakePoint(10.3, 9.9)];
+        [ptr lineToPoint:NSMakePoint(12.5, 9.9)];
+        [ptr closePath];
+        [ptr fill];
+
+        return YES;
+    }];
+    [img setTemplate:YES];
+    return img;
+}
+
+@interface GliffTrayController : NSObject <NSMenuDelegate>
+@property (nonatomic, strong) NSStatusItem *statusItem;
+@property (nonatomic, strong) NSMenu *menu;
+@property (nonatomic, assign) GliffTrayMenuOpenCallback onMenuOpen;
+@property (nonatomic, assign) GliffTrayActionCallback onAction;
+@property (nonatomic, assign) void *ctx;
+@end
+
+@implementation GliffTrayController
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    (void)menu;
+    if (self.onMenuOpen) {
+        self.onMenuOpen(self.ctx);
+    }
+}
+
+- (void)handleAction:(id)sender {
+    if (!self.onAction || ![sender isKindOfClass:[NSMenuItem class]]) {
+        return;
+    }
+    NSInteger tag = ((NSMenuItem *)sender).tag;
+    if (tag > 0) {
+        self.onAction(self.ctx, (int32_t)tag);
+    }
+}
+
+@end
+
+static GliffTrayController *g_tray = nil;
+
+static void stop_nsapp_on_main(void) {
+    if (g_tray && g_tray.statusItem) {
+        [[NSStatusBar systemStatusBar] removeStatusItem:g_tray.statusItem];
+        g_tray.statusItem = nil;
+    }
+    [NSApp stop:nil];
+    NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                       location:NSZeroPoint
+                                  modifierFlags:0
+                                      timestamp:0
+                                   windowNumber:0
+                                        context:nil
+                                        subtype:0
+                                          data1:0
+                                          data2:0];
+    if (wake) {
+        [NSApp postEvent:wake atStart:YES];
+    }
+}
+
+void gliff_tray_run(
+    GliffTrayMenuOpenCallback on_menu_open,
+    GliffTrayActionCallback on_action,
+    void *ctx
+) {
+    @autoreleasepool {
+        NSApplication *app = [NSApplication sharedApplication];
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+
+        GliffTrayController *ctrl = [[GliffTrayController alloc] init];
+        ctrl.onMenuOpen = on_menu_open;
+        ctrl.onAction = on_action;
+        ctrl.ctx = ctx;
+
+        NSStatusItem *item = [[NSStatusBar systemStatusBar]
+            statusItemWithLength:NSVariableStatusItemLength];
+        NSStatusBarButton *btn = item.button;
+        if (btn) {
+            btn.image = create_gliff_menubar_icon();
+            btn.imagePosition = NSImageLeft;
+            btn.toolTip = @"Gliff Server";
+        }
+
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Gliff Server"];
+        menu.autoenablesItems = NO;
+        menu.delegate = ctrl;
+        item.menu = menu;
+
+        ctrl.statusItem = item;
+        ctrl.menu = menu;
+        g_tray = ctrl;
+
+        // Clean shutdown on SIGTERM / SIGINT (e.g. launchctl bootout or Ctrl-C).
+        signal(SIGTERM, SIG_IGN);
+        signal(SIGINT, SIG_IGN);
+        dispatch_source_t sigTerm = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
+        dispatch_source_set_event_handler(sigTerm, ^{
+            stop_nsapp_on_main();
+        });
+        dispatch_resume(sigTerm);
+
+        dispatch_source_t sigInt = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, dispatch_get_main_queue());
+        dispatch_source_set_event_handler(sigInt, ^{
+            stop_nsapp_on_main();
+        });
+        dispatch_resume(sigInt);
+
+        // Populate initial badge/tooltip once AppKit finishes launching.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (g_tray && g_tray.onMenuOpen) {
+                g_tray.onMenuOpen(g_tray.ctx);
+            }
+        });
+
+        [app finishLaunching];
+        [app run];
+
+        dispatch_source_cancel(sigTerm);
+        dispatch_source_cancel(sigInt);
+        if (g_tray && g_tray.statusItem) {
+            [[NSStatusBar systemStatusBar] removeStatusItem:g_tray.statusItem];
+            g_tray.statusItem = nil;
+        }
+        g_tray = nil;
+    }
+}
+
+void gliff_tray_stop(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        stop_nsapp_on_main();
+    });
+}
+
+void gliff_tray_set_badge(int32_t active_sessions, int32_t perms_ok, const char *tooltip) {
+    NSString *tip = tooltip ? [NSString stringWithUTF8String:tooltip] : @"Gliff Server";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_tray || !g_tray.statusItem) {
+            return;
+        }
+        NSStatusBarButton *btn = g_tray.statusItem.button;
+        if (!btn) {
+            return;
+        }
+        if (active_sessions > 0) {
+            btn.title = [NSString stringWithFormat:@" %d", active_sessions];
+        } else if (!perms_ok) {
+            btn.title = @" !";
+        } else {
+            btn.title = @"";
+        }
+        if (tip) {
+            btn.toolTip = tip;
+        }
+    });
+}
+
+void gliff_tray_menu_clear(void) {
+    if (!g_tray || !g_tray.menu) {
+        return;
+    }
+    [g_tray.menu removeAllItems];
+}
+
+void gliff_tray_menu_add_item(
+    const char *title,
+    int32_t action_id,
+    int32_t enabled,
+    int32_t checked
+) {
+    if (!g_tray || !g_tray.menu || !title) {
+        return;
+    }
+    NSString *nsTitle = [NSString stringWithUTF8String:title];
+    if (!nsTitle) {
+        return;
+    }
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:nsTitle
+                                                  action:(action_id > 0 ? @selector(handleAction:) : nil)
+                                           keyEquivalent:@""];
+    item.target = (action_id > 0) ? g_tray : nil;
+    item.tag = (NSInteger)action_id;
+    item.enabled = (enabled != 0);
+    item.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
+    [g_tray.menu addItem:item];
+}
+
+void gliff_tray_menu_add_separator(void) {
+    if (!g_tray || !g_tray.menu) {
+        return;
+    }
+    [g_tray.menu addItem:[NSMenuItem separatorItem]];
+}
+
+void gliff_open_url(const char *url) {
+    if (!url) return;
+    NSString *s = [NSString stringWithUTF8String:url];
+    if (!s) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSURL *u = [NSURL URLWithString:s];
+        if (u) {
+            [[NSWorkspace sharedWorkspace] openURL:u];
+        }
+    });
+}
+
+void gliff_open_path(const char *path) {
+    if (!path) return;
+    NSString *s = [NSString stringWithUTF8String:path];
+    if (!s) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSURL *u = [NSURL fileURLWithPath:s];
+        if (u) {
+            [[NSWorkspace sharedWorkspace] openURL:u];
+        }
+    });
+}
+
+void gliff_notify_info(const char *title, const char *message, uint32_t timeout_secs) {
+    @autoreleasepool {
+        if (!title || !message) return;
+        CFStringRef cfTitle = CFStringCreateWithCString(NULL, title, kCFStringEncodingUTF8);
+        CFStringRef cfMsg = CFStringCreateWithCString(NULL, message, kCFStringEncodingUTF8);
+        if (!cfTitle || !cfMsg) {
+            if (cfTitle) CFRelease(cfTitle);
+            if (cfMsg) CFRelease(cfMsg);
+            return;
+        }
+        CFUserNotificationDisplayNotice(
+            (CFTimeInterval)timeout_secs,
+            kCFUserNotificationNoteAlertLevel,
+            NULL,
+            NULL,
+            NULL,
+            cfTitle,
+            cfMsg,
+            CFSTR("OK")
+        );
+        CFRelease(cfTitle);
+        CFRelease(cfMsg);
     }
 }

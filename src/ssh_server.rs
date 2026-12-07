@@ -20,6 +20,7 @@ use tokio::net::TcpListener;
 use crate::capture::{list_monitors, parse_monitor_index};
 use crate::platform::{self, data_dir, system_data_dir, PromptOutcome};
 use crate::session;
+use crate::status::ServerStatus;
 
 /// How long the interactive macOS approval dialog stays open before auto-denying.
 const KEY_PROMPT_TIMEOUT_SECS: u32 = 45;
@@ -161,7 +162,7 @@ pub fn load_authorized_keys(paths: &[PathBuf]) -> Vec<PublicKey> {
 }
 
 /// Run the embedded SSH server indefinitely, serving Gliff sessions over SSH `exec`.
-pub async fn run(opts: SshOptions) -> Result<()> {
+pub async fn run(opts: SshOptions, status: ServerStatus) -> Result<()> {
     let host_key = load_or_generate_host_key(&opts.host_key_path)?;
     let initial_keys = load_authorized_keys(&opts.authorized_keys_paths);
     if initial_keys.is_empty() {
@@ -215,6 +216,7 @@ pub async fn run(opts: SshOptions) -> Result<()> {
         .await
         .with_context(|| format!("bind SSH listener on {}", opts.listen_addr))?;
     let local_addr = listener.local_addr()?;
+    status.set_listening(local_addr.to_string());
     tracing::info!(
         %local_addr,
         "gliff-osx embedded SSH server listening (connect from Linux with `gliff <host>`)"
@@ -229,6 +231,7 @@ pub async fn run(opts: SshOptions) -> Result<()> {
         authorized_keys_paths,
         approval,
         base_session_cfg: Arc::new(opts.base_session_cfg),
+        status,
     };
     srv.run_on_socket(config, &listener).await?;
     Ok(())
@@ -425,6 +428,7 @@ struct GliffSshServer {
     authorized_keys_paths: Arc<Vec<PathBuf>>,
     approval: Arc<KeyApprovalGate>,
     base_session_cfg: Arc<session::Config>,
+    status: ServerStatus,
 }
 
 impl Server for GliffSshServer {
@@ -441,6 +445,7 @@ impl Server for GliffSshServer {
             approval: self.approval.clone(),
             prompted_this_conn: false,
             base_session_cfg: self.base_session_cfg.clone(),
+            status: self.status.clone(),
             channels: HashMap::new(),
         }
     }
@@ -458,6 +463,7 @@ struct ClientHandler {
     approval: Arc<KeyApprovalGate>,
     prompted_this_conn: bool,
     base_session_cfg: Arc<session::Config>,
+    status: ServerStatus,
     channels: HashMap<ChannelId, Channel<Msg>>,
 }
 
@@ -578,10 +584,12 @@ impl Handler for ClientHandler {
             if trimmed == "status" {
                 let user = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
                 let perms = platform::check_permissions();
+                let clients = self.status.active_session_count();
                 text.push_str(&format!(
-                    "gliff-osx {} (pid={}, screen_recording={}, accessibility={}, user={})\n",
+                    "gliff-osx {} (pid={}, clients={}, screen_recording={}, accessibility={}, user={})\n",
                     env!("CARGO_PKG_VERSION"),
                     std::process::id(),
+                    clients,
                     perms.screen_recording,
                     perms.accessibility,
                     user,
@@ -638,10 +646,18 @@ impl Handler for ClientHandler {
         let handle = session.handle();
         let stream = channel.into_stream();
         let (rd, wr) = tokio::io::split(stream);
+        let status = self.status.clone();
+        let peer_label = self
+            .peer_addr
+            .map(|a| a.ip().to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let user_label = self.auth_user.clone().unwrap_or_else(|| "unknown".into());
+        let output_label = cfg.output.clone().unwrap_or_else(|| "DISPLAY1".into());
 
         std::thread::Builder::new()
             .name("gliff-osx-session".into())
             .spawn(move || {
+                let _session_guard = status.register_session(peer_label, user_label, output_label);
                 let rt = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()

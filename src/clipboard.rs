@@ -7,9 +7,12 @@
 //! - Files (`text/uri-list`) <-> `NSPasteboardTypeFileURL` (using `gliff_transport`'s disk spool)
 
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::sync::OnceCell;
@@ -26,6 +29,40 @@ use crate::platform::LocalClipboardEvent;
 
 const EAGER_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const EAGER_TEXT_MAX: usize = 1024 * 1024;
+/// Window during which identical text rewritten by another clipboard manager
+/// (e.g. Raycast, Maccy, or Universal Clipboard) right after gliff-osx wrote
+/// remote text is treated as an echo rather than a new local copy.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const REMOTE_TEXT_ECHO_WINDOW: Duration = Duration::from_secs(3);
+
+static RECENT_REMOTE_TEXT: OnceLock<Mutex<Option<(u64, Instant)>>> = OnceLock::new();
+
+fn hash_bytes(data: &[u8]) -> u64 {
+    let normalized = String::from_utf8_lossy(data).replace("\r\n", "\n");
+    let mut hasher = DefaultHasher::new();
+    normalized.as_bytes().hash(&mut hasher);
+    hasher.finish()
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn remember_remote_text(bytes: &[u8], now: Instant) {
+    let lock = RECENT_REMOTE_TEXT.get_or_init(|| Mutex::new(None));
+    *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some((hash_bytes(bytes), now));
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_recent_remote_text(bytes: &[u8], now: Instant) -> bool {
+    let Some(lock) = RECENT_REMOTE_TEXT.get() else {
+        return false;
+    };
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    match *guard {
+        Some((h, at)) => {
+            h == hash_bytes(bytes) && now.saturating_duration_since(at) <= REMOTE_TEXT_ECHO_WINDOW
+        }
+        None => false,
+    }
+}
 
 #[cfg(target_os = "macos")]
 pub use mac::MacClipboard;
@@ -216,6 +253,10 @@ impl Bridge {
     }
 
     fn on_local_changed(&self, mime_types: Vec<String>, file_paths: Vec<PathBuf>) {
+        let offered = forwardable_mimes(&mime_types);
+        if offered.is_empty() && file_paths.is_empty() {
+            return;
+        }
         let gen = self.selection_gen.get() + 1;
         self.selection_gen.set(gen);
         {
@@ -224,7 +265,6 @@ impl Bridge {
             local.mime_types = mime_types.clone();
             local.files = LocalFiles::default();
         }
-        let offered = forwardable_mimes(&mime_types);
         let transfers = self.transfers.clone();
         let local = self.local.clone();
         let selection_gen = self.selection_gen.clone();
@@ -372,10 +412,13 @@ mod mac {
 
     const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
+    /// Process-wide last `changeCount` produced by any session's remote-to-local
+    /// `NSPasteboard` write, preventing concurrent sessions from echoing each
+    /// other's remote clipboard offers back as local copies.
+    static LAST_OWN_CHANGE_COUNT: AtomicI64 = AtomicI64::new(i64::MIN);
+
     struct Inner {
         stop: AtomicBool,
-        /// Ignore changeCount values produced by our own remote-to-local writes.
-        ignore_count: AtomicI64,
         thread: std::sync::Mutex<Option<JoinHandle<()>>>,
     }
 
@@ -401,7 +444,6 @@ mod mac {
             let initial_count = unsafe { macos_ffi::gliff_pb_change_count() };
             let inner = Arc::new(Inner {
                 stop: AtomicBool::new(false),
-                ignore_count: AtomicI64::new(initial_count),
                 thread: std::sync::Mutex::new(None),
             });
             let inner_c = inner.clone();
@@ -414,15 +456,16 @@ mod mac {
         }
 
         pub fn write_text(&self, data: &[u8]) {
+            super::remember_remote_text(data, std::time::Instant::now());
             // SAFETY: Valid slice pointer and length for NSPasteboard write.
-            let new_count = unsafe { macos_ffi::gliff_pb_write_text(data.as_ptr(), data.len()) };
-            self.inner.ignore_count.store(new_count, Ordering::Relaxed);
+            let new_count = unsafe { macos_ffi::gliff_pb_write_text(data.as_ptr(), data.len(), 1) };
+            LAST_OWN_CHANGE_COUNT.store(new_count, Ordering::Release);
         }
 
         pub fn write_png(&self, data: &[u8]) {
             // SAFETY: Valid slice pointer and length for NSPasteboard write.
-            let new_count = unsafe { macos_ffi::gliff_pb_write_png(data.as_ptr(), data.len()) };
-            self.inner.ignore_count.store(new_count, Ordering::Relaxed);
+            let new_count = unsafe { macos_ffi::gliff_pb_write_png(data.as_ptr(), data.len(), 1) };
+            LAST_OWN_CHANGE_COUNT.store(new_count, Ordering::Release);
         }
 
         pub fn write_files(&self, paths: &[PathBuf]) {
@@ -436,11 +479,16 @@ mod mac {
             }
             let ptrs: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
             // SAFETY: `ptrs` holds valid NUL-terminated C strings for the call duration.
-            let new_count = unsafe { macos_ffi::gliff_pb_write_files(ptrs.as_ptr(), ptrs.len()) };
-            self.inner.ignore_count.store(new_count, Ordering::Relaxed);
+            let new_count =
+                unsafe { macos_ffi::gliff_pb_write_files(ptrs.as_ptr(), ptrs.len(), 1) };
+            LAST_OWN_CHANGE_COUNT.store(new_count, Ordering::Release);
         }
 
         pub fn read_mime(&self, mime: &str) -> Result<Option<Vec<u8>>> {
+            // SAFETY: Checks private Gliff pasteboard marker before reading.
+            if unsafe { macos_ffi::gliff_pb_is_own_source() } != 0 {
+                return Ok(None);
+            }
             let mut buf = GliffBuf::default();
             let got = if mime == "image/png" {
                 // SAFETY: Valid writable GliffBuf slot.
@@ -469,7 +517,11 @@ mod mac {
                 continue;
             }
             last_count = count;
-            if count == inner.ignore_count.load(Ordering::Relaxed) {
+            if count == LAST_OWN_CHANGE_COUNT.load(Ordering::Acquire) {
+                continue;
+            }
+            // SAFETY: Checks private Gliff pasteboard marker across concurrent sessions.
+            if unsafe { macos_ffi::gliff_pb_is_own_source() } != 0 {
                 continue;
             }
 
@@ -487,6 +539,20 @@ mod mac {
                 .filter(|s| !s.is_empty())
                 .map(|s| PathBuf::from(String::from_utf8_lossy(s).into_owned()))
                 .collect();
+
+            // Suppress identical text echoes rewritten within 3s by clipboard
+            // managers (Raycast, Maccy, Universal Clipboard).
+            if has_text != 0 && has_png == 0 && files.is_empty() {
+                let mut text_buf = GliffBuf::default();
+                // SAFETY: Valid writable GliffBuf slot.
+                if unsafe { macos_ffi::gliff_pb_read_text(&mut text_buf) } != 0 {
+                    // SAFETY: `text_buf` was populated by `gliff_pb_read_text`.
+                    let text_bytes = unsafe { text_buf.into_vec() };
+                    if super::is_recent_remote_text(&text_bytes, std::time::Instant::now()) {
+                        continue;
+                    }
+                }
+            }
 
             let mut mime_types = Vec::new();
             if has_text != 0 {
@@ -539,5 +605,28 @@ mod stub {
         pub fn read_mime(&self, _mime: &str) -> Result<Option<Vec<u8>>> {
             bail!("macOS only")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_remote_text_suppresses_immediate_echo_and_expires() {
+        let t0 = Instant::now();
+        remember_remote_text(b"copied on linux", t0);
+        assert!(is_recent_remote_text(
+            b"copied on linux",
+            t0 + Duration::from_millis(500)
+        ));
+        assert!(!is_recent_remote_text(
+            b"different text",
+            t0 + Duration::from_millis(500)
+        ));
+        assert!(!is_recent_remote_text(
+            b"copied on linux",
+            t0 + REMOTE_TEXT_ECHO_WINDOW + Duration::from_millis(1)
+        ));
     }
 }

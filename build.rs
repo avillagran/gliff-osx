@@ -2,6 +2,7 @@ fn main() {
     println!("cargo:rerun-if-changed=native/macos_bridge.m");
     println!("cargo:rerun-if-changed=native/macos_bridge.h");
     println!("cargo:rerun-if-changed=shaders/split.metal");
+    println!("cargo:rerun-if-changed=assets/gliff.icns");
 
     #[cfg(target_os = "macos")]
     {

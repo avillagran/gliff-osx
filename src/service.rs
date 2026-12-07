@@ -9,9 +9,14 @@
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
-pub use mac::{install, uninstall};
+pub use mac::{install, install_client, kickstart_launch_agent, uninstall};
 #[cfg(not(target_os = "macos"))]
-pub use stub::{install, uninstall};
+pub use stub::{install, install_client, uninstall};
+
+/// Bundled macOS application icon (`gliff.icns`) written to
+/// `/Applications/GliffOSX.app/Contents/Resources/gliff.icns` during `--install`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const APP_ICON_ICNS: &[u8] = include_bytes!("../assets/gliff.icns");
 
 /// Build the `Info.plist` XML for `/Applications/GliffOSX.app`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -25,6 +30,8 @@ pub(crate) fn render_info_plist(version: &str) -> String {
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>gliff-osx</string>
+    <key>CFBundleIconFile</key>
+    <string>gliff.icns</string>
     <key>CFBundleIdentifier</key>
     <string>com.avillagran.gliff-osx</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -59,6 +66,7 @@ pub(crate) fn render_launch_agent_plist(
     data_dir: &Path,
     log_path: &Path,
     prompt_new_keys: bool,
+    no_tray: bool,
 ) -> String {
     let mut args = vec![
         bin_path.display().to_string(),
@@ -71,6 +79,9 @@ pub(crate) fn render_launch_agent_plist(
     ];
     if !prompt_new_keys {
         args.push("--no-prompt-new-keys".into());
+    }
+    if no_tray {
+        args.push("--no-tray".into());
     }
     let args_xml: String = args
         .iter()
@@ -90,7 +101,10 @@ pub(crate) fn render_launch_agent_plist(
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
     <key>LimitLoadToSessionType</key>
     <string>Aqua</string>
     <key>ProcessType</key>
@@ -119,7 +133,7 @@ mod mac {
 
     use anyhow::{bail, Context, Result};
 
-    use super::{render_info_plist, render_launch_agent_plist};
+    use super::{render_info_plist, render_launch_agent_plist, APP_ICON_ICNS};
     use crate::platform;
 
     const AGENT_LABEL: &str = "com.avillagran.gliff-osx";
@@ -224,6 +238,13 @@ mod mac {
         std::fs::write(&info_plist, render_info_plist(env!("CARGO_PKG_VERSION")))
             .with_context(|| format!("write {}", info_plist.display()))?;
 
+        let resources = contents.join("Resources");
+        std::fs::create_dir_all(&resources)
+            .with_context(|| format!("create {}", resources.display()))?;
+        let icns_path = resources.join("gliff.icns");
+        std::fs::write(&icns_path, APP_ICON_ICNS)
+            .with_context(|| format!("write {}", icns_path.display()))?;
+
         // Ad-hoc sign the app bundle so macOS TCC tracks a consistent bundle identity.
         let _ = Command::new("codesign")
             .args([
@@ -234,6 +255,9 @@ mod mac {
                 &target_base.display().to_string(),
             ])
             .status();
+
+        // Nudge Finder/LaunchServices to refresh the bundle icon cache.
+        let _ = Command::new("touch").arg(&target_base).status();
 
         // Convenience CLI symlink in /usr/local/bin or ~/.local/bin.
         let link_candidates = [
@@ -254,7 +278,136 @@ mod mac {
         Ok(bin_path)
     }
 
-    pub fn install(ssh_addr: &str, data_dir: Option<&Path>, prompt_new_keys: bool) -> Result<()> {
+    pub fn kickstart_launch_agent() -> bool {
+        let Ok(uid) = current_uid() else {
+            return false;
+        };
+        let target = format!("gui/{uid}/{AGENT_LABEL}");
+        Command::new("launchctl")
+            .args(["kickstart", "-k", &target])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// Download and install the standalone cross-platform `Gliff.app` client
+    /// from `avillagran/gliff` into `/Applications/Gliff.app` (or `~/Applications/Gliff.app`)
+    /// along with a `gliff` CLI wrapper script in `/usr/local/bin` or `~/.local/bin`.
+    pub fn install_client(launch: bool) -> Result<PathBuf> {
+        let arch = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86_64" => "x86_64",
+            other => bail!("unsupported macOS architecture for Gliff client: {other}"),
+        };
+        let archive_name = format!("Gliff-macos-{arch}.tar.gz");
+        let url = std::env::var("GLIFF_CLIENT_URL").unwrap_or_else(|_| {
+            format!("https://github.com/avillagran/gliff/releases/latest/download/{archive_name}")
+        });
+
+        let stage =
+            std::env::temp_dir().join(format!("gliff-client-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&stage);
+        std::fs::create_dir_all(&stage)?;
+        let archive_path = stage.join(&archive_name);
+
+        let dl = Command::new("curl")
+            .args(["-fL", "--retry", "3", &url, "-o"])
+            .arg(&archive_path)
+            .status()
+            .context("run curl to download Gliff client")?;
+        if !dl.success() {
+            let _ = std::fs::remove_dir_all(&stage);
+            bail!("failed to download Gliff client from {url}");
+        }
+
+        let tar = Command::new("tar")
+            .args(["-xzf"])
+            .arg(&archive_path)
+            .arg("-C")
+            .arg(&stage)
+            .status()
+            .context("extract Gliff client archive")?;
+        if !tar.success() {
+            let _ = std::fs::remove_dir_all(&stage);
+            bail!("failed to extract {archive_name}");
+        }
+
+        let extracted_app = stage.join("Gliff.app");
+        if !extracted_app.is_dir() {
+            let _ = std::fs::remove_dir_all(&stage);
+            bail!("downloaded archive did not contain Gliff.app");
+        }
+
+        let app_dir = if std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open("/Applications/.gliff-write-probe")
+            .is_ok()
+        {
+            let _ = std::fs::remove_file("/Applications/.gliff-write-probe");
+            PathBuf::from("/Applications")
+        } else {
+            let home = dirs::home_dir().context("could not determine home directory")?;
+            let dir = home.join("Applications");
+            std::fs::create_dir_all(&dir)?;
+            dir
+        };
+
+        let dest = app_dir.join("Gliff.app");
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest)
+                .with_context(|| format!("remove existing {}", dest.display()))?;
+        }
+        // Use `mv` so cross-volume moves from /var/folders to /Applications always succeed.
+        let mv = Command::new("mv")
+            .arg(&extracted_app)
+            .arg(&dest)
+            .status()
+            .context("move Gliff.app into Applications")?;
+        let _ = std::fs::remove_dir_all(&stage);
+        if !mv.success() {
+            bail!("failed to move Gliff.app to {}", dest.display());
+        }
+
+        let _ = Command::new("xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(&dest)
+            .status();
+
+        // Install a lightweight `exec` wrapper (not a bare symlink, because
+        // Gliff.app/Contents/MacOS/gliff resolves `../Resources` relative to $0).
+        let wrapper_body = format!(
+            "#!/bin/sh\nexec \"{}/Contents/MacOS/gliff\" \"$@\"\n",
+            dest.display()
+        );
+        let wrapper_candidates = [
+            Some(PathBuf::from("/usr/local/bin/gliff")),
+            dirs::home_dir().map(|h| h.join(".local/bin/gliff")),
+        ];
+        for cand in wrapper_candidates.into_iter().flatten() {
+            if let Some(parent) = cand.parent() {
+                if std::fs::create_dir_all(parent).is_ok() {
+                    let _ = std::fs::remove_file(&cand);
+                    if std::fs::write(&cand, &wrapper_body).is_ok() {
+                        let _ =
+                            std::fs::set_permissions(&cand, std::fs::Permissions::from_mode(0o755));
+                        break;
+                    }
+                }
+            }
+        }
+
+        if launch {
+            let _ = Command::new("open").arg(&dest).status();
+        }
+        Ok(dest)
+    }
+
+    pub fn install(
+        ssh_addr: &str,
+        data_dir: Option<&Path>,
+        prompt_new_keys: bool,
+        no_tray: bool,
+    ) -> Result<()> {
         let uid = current_uid()?;
         let plist_path = launch_agent_path()?;
         launchctl_bootout(&uid, &plist_path);
@@ -270,8 +423,14 @@ mod mac {
         if let Some(parent) = plist_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let plist =
-            render_launch_agent_plist(&bin_path, ssh_addr, &data, &log_path, prompt_new_keys);
+        let plist = render_launch_agent_plist(
+            &bin_path,
+            ssh_addr,
+            &data,
+            &log_path,
+            prompt_new_keys,
+            no_tray,
+        );
         std::fs::write(&plist_path, plist)
             .with_context(|| format!("write {}", plist_path.display()))?;
 
@@ -345,8 +504,13 @@ mod stub {
         _ssh_addr: &str,
         _data_dir: Option<&Path>,
         _prompt_new_keys: bool,
+        _no_tray: bool,
     ) -> Result<()> {
         bail!("--install is only supported on macOS")
+    }
+
+    pub fn install_client(_launch: bool) -> Result<std::path::PathBuf> {
+        bail!("--install-client is only supported on macOS")
     }
 
     pub fn uninstall() -> Result<()> {
@@ -362,10 +526,13 @@ mod tests {
 
     #[test]
     fn renders_valid_info_and_launch_agent_plists() {
-        let info = render_info_plist("0.1.0");
+        let info = render_info_plist("0.2.0");
         assert!(info.contains("<string>com.avillagran.gliff-osx</string>"));
+        assert!(info.contains("<key>CFBundleIconFile</key>"));
+        assert!(info.contains("<string>gliff.icns</string>"));
         assert!(info.contains("<key>LSUIElement</key>"));
-        assert!(info.contains("<string>0.1.0</string>"));
+        assert!(info.contains("<string>0.2.0</string>"));
+        assert!(APP_ICON_ICNS.starts_with(b"icns"));
 
         let agent = render_launch_agent_plist(
             &PathBuf::from("/Applications/GliffOSX.app/Contents/MacOS/gliff-osx"),
@@ -373,9 +540,12 @@ mod tests {
             &PathBuf::from("/Users/alice/Library/Application Support/gliff-osx"),
             &PathBuf::from("/Users/alice/Library/Application Support/gliff-osx/gliff-osx.log"),
             false,
+            true,
         );
         assert!(agent.contains("<string>Aqua</string>"));
         assert!(agent.contains("<string>--no-prompt-new-keys</string>"));
+        assert!(agent.contains("<string>--no-tray</string>"));
+        assert!(agent.contains("<key>SuccessfulExit</key>"));
         assert!(agent.contains("<string>0.0.0.0:2222</string>"));
     }
 }

@@ -130,12 +130,36 @@ int32_t gliff_cursor_shape(
 
 // NSPasteboard clipboard
 int64_t gliff_pb_change_count(void);
+int32_t gliff_pb_is_own_source(void);
 void gliff_pb_probe(int32_t *has_text, int32_t *has_png, GliffBuf *out_files_nul);
 int32_t gliff_pb_read_text(GliffBuf *out_text);
 int32_t gliff_pb_read_png(GliffBuf *out_png);
-int64_t gliff_pb_write_text(const uint8_t *data, size_t len);
-int64_t gliff_pb_write_png(const uint8_t *data, size_t len);
-int64_t gliff_pb_write_files(const char *const *paths, size_t count);
+int64_t gliff_pb_write_text(const uint8_t *data, size_t len, int32_t mark_own_source);
+int64_t gliff_pb_write_png(const uint8_t *data, size_t len, int32_t mark_own_source);
+int64_t gliff_pb_write_files(const char *const *paths, size_t count, int32_t mark_own_source);
+
+// Menu bar status item (NSStatusItem) & desktop helpers
+typedef void (*GliffTrayMenuOpenCallback)(void *ctx);
+typedef void (*GliffTrayActionCallback)(void *ctx, int32_t action_id);
+
+void gliff_tray_run(
+    GliffTrayMenuOpenCallback on_menu_open,
+    GliffTrayActionCallback on_action,
+    void *ctx
+);
+void gliff_tray_stop(void);
+void gliff_tray_set_badge(int32_t active_sessions, int32_t perms_ok, const char *tooltip);
+void gliff_tray_menu_clear(void);
+void gliff_tray_menu_add_item(
+    const char *title,
+    int32_t action_id,
+    int32_t enabled,
+    int32_t checked
+);
+void gliff_tray_menu_add_separator(void);
+void gliff_open_url(const char *url);
+void gliff_open_path(const char *path);
+void gliff_notify_info(const char *title, const char *message, uint32_t timeout_secs);
 
 #ifdef __cplusplus
 }
