@@ -24,6 +24,31 @@ pub fn select_monitor(name: Option<&str>) -> Result<(MonitorInfo, Vec<MonitorInf
     Ok((chosen, monitors))
 }
 
+/// Pick the monitor sitting on `side` (`left`, `right`, `above`, `below`) of
+/// the macOS desktop for `--control` edge-driving mode.
+pub fn select_edge_monitor(side: &str) -> Result<MonitorInfo> {
+    let monitors = list_monitors()?;
+    pick_edge_monitor(&monitors, side)
+}
+
+fn pick_edge_monitor(monitors: &[MonitorInfo], side: &str) -> Result<MonitorInfo> {
+    if monitors.is_empty() {
+        bail!("no displays attached to macOS");
+    }
+    let chosen = match side.trim().to_ascii_lowercase().as_str() {
+        "left" => monitors.iter().min_by_key(|m| m.origin_x),
+        "right" => monitors
+            .iter()
+            .max_by_key(|m| m.origin_x + m.logical_size().0 as i32),
+        "above" => monitors.iter().min_by_key(|m| m.origin_y),
+        "below" => monitors
+            .iter()
+            .max_by_key(|m| m.origin_y + m.logical_size().1 as i32),
+        other => bail!("invalid --control side {other:?} (expected left, right, above, or below)"),
+    };
+    Ok(chosen.expect("monitors is non-empty").clone())
+}
+
 /// Selection logic behind [`select_monitor`], separated for testing.
 ///
 /// Accepts:
@@ -1078,6 +1103,16 @@ mod tests {
 
         let all = pick_monitor(&monitors, Some("all")).unwrap();
         assert_eq!(all.name, "ALL");
+
+        assert_eq!(
+            pick_edge_monitor(&monitors, "left").unwrap().name,
+            "DISPLAY1"
+        );
+        assert_eq!(
+            pick_edge_monitor(&monitors, "right").unwrap().name,
+            "DISPLAY2"
+        );
+        assert!(pick_edge_monitor(&monitors, "sideways").is_err());
         assert_eq!(all.origin_x, 0);
         assert_eq!(all.origin_y, 0);
         assert_eq!(all.logical_width, 1512 + 1920);

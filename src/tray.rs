@@ -254,14 +254,14 @@ mod mac {
                     std::thread::Builder::new()
                         .name("gliff-install-client".into())
                         .spawn(|| {
-                            let res = service::install_client(true);
+                            let res = service::install_client(true, true);
                             CLIENT_INSTALLING.store(false, Ordering::Release);
                             if let Err(e) = res {
                                 tracing::error!(
                                     error = %format!("{e:#}"),
                                     "failed to install Gliff client from tray"
                                 );
-                                open_url("https://github.com/avillagran/gliff/releases/tag/cross-platform-0.4.3");
+                                open_url("https://github.com/avillagran/gliff/releases");
                             }
                         })
                         .ok();

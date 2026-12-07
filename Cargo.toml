@@ -1,6 +1,6 @@
 [package]
 name = "gliff-osx"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "Native macOS server implementing the Gliff remote desktop protocol (4:4:4 Metal + VideoToolbox GPU + CPU fallback + embedded SSH)"
@@ -22,7 +22,7 @@ gliff-sw = { git = "https://github.com/omacom/gliff", tag = "v0.4.1" }
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tokio = { version = "1", features = ["rt", "macros", "io-util", "net", "sync", "time", "io-std", "fs"] }
+tokio = { version = "1", features = ["rt", "macros", "io-util", "net", "process", "sync", "time", "io-std", "fs"] }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 dirs = "6"

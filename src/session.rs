@@ -22,7 +22,7 @@ use gliff_transport::clipboard::progress::Jobs;
 use gliff_transport::clipboard::{outbound_channel, Side, Transfers};
 use gliff_transport::Framed;
 
-use crate::capture::{select_monitor, CapturedFrame, Capturer, SharedDevice};
+use crate::capture::{select_edge_monitor, select_monitor, CapturedFrame, Capturer, SharedDevice};
 use crate::clipboard::{Bridge, MacClipboard};
 use crate::gpu::GpuEncoder;
 use crate::input::Input;
@@ -36,6 +36,9 @@ use crate::writer::Writer;
 #[derive(Debug, Clone)]
 pub struct Config {
     pub output: Option<String>,
+    /// Edge-control mode (`left`, `right`, `above`, `below`): no video stream,
+    /// only keyboard, mouse, and clipboard driven from another machine's edge.
+    pub control: Option<String>,
     pub low_bandwidth: bool,
     pub bitrate: Option<u32>,
     pub video: VideoMode,
@@ -62,6 +65,9 @@ where
     R: AsyncRead + Unpin + 'static,
     W: AsyncWrite + Unpin + 'static,
 {
+    if let Some(side) = cfg.control.as_deref() {
+        return run_control(rd, wr, side).await;
+    }
     let _activity_guard = ActiveSessionGuard::enable();
     let mut reader = Framed::new(rd);
     let mut writer = Framed::new(wr);
@@ -297,6 +303,160 @@ where
     }
 
     drop(session);
+    Ok(())
+}
+
+/// `--control SIDE`: no video capture or encoding — only keyboard, mouse, and
+/// bidirectional clipboard driven by a `gliff --control` peer whose screens sit
+/// on `side` (`left`, `right`, `above`, `below`) of this Mac.
+async fn run_control<R, W>(rd: R, wr: W, side: &str) -> Result<()>
+where
+    R: AsyncRead + Unpin + 'static,
+    W: AsyncWrite + Unpin + 'static,
+{
+    let _activity_guard = ActiveSessionGuard::enable();
+    let mut reader = Framed::new(rd);
+    let mut writer = Framed::new(wr);
+
+    let (_keymap, _caps) = handshake(&mut reader, &mut writer).await?;
+    let monitor = report_setup(&mut writer, select_edge_monitor(side)).await?;
+    tracing::info!(
+        output = %monitor.name,
+        monitor.width,
+        monitor.height,
+        monitor.scale,
+        side,
+        "edge-control session ready (input + clipboard only)"
+    );
+
+    let input = report_setup(
+        &mut writer,
+        Input::start(monitor.clone()).context("start macOS input injector"),
+    )
+    .await?;
+
+    writer
+        .write_msg(&ServerMsg::HelloAck {
+            version: PROTOCOL_VERSION,
+            session: SessionInfo {
+                headless: false,
+                output: monitor.name.clone(),
+            },
+            outputs: vec![ProtoOutput {
+                name: monitor.name.clone(),
+                width: monitor.width,
+                height: monitor.height,
+                scale_milli: (monitor.scale * 1000.0).round() as u32,
+            }],
+            features: features(),
+        })
+        .await?;
+
+    let (clip_ev_tx, mut clip_ev_rx) = mpsc::unbounded_channel::<LocalClipboardEvent>();
+    let mac_clipboard = MacClipboard::start(clip_ev_tx)
+        .map_err(|e| tracing::warn!(error = %e, "clipboard bridge unavailable"))
+        .ok();
+    // Preserve whatever is on the controller's clipboard at connect time.
+    while clip_ev_rx.try_recv().is_ok() {}
+    let (clip_out_tx, mut clip_out_rx) = outbound_channel();
+    let jobs = Jobs::new(|_id, _progress| {});
+    let clipboard = Bridge::new(
+        Transfers::new(clip_out_tx, Side::Server),
+        jobs,
+        mac_clipboard,
+    );
+
+    let mut msg_rx = spawn_reader(reader);
+    let mut clip_open = true;
+
+    loop {
+        let msg = tokio::select! {
+            msg = msg_rx.recv() => msg,
+            out = clip_out_rx.recv() => {
+                if let Some((msg, payload)) = out {
+                    let msg = ServerMsg::from(msg);
+                    if payload.is_empty() {
+                        writer.write_msg(&msg).await?;
+                    } else {
+                        writer.write_msg_with_payloads(&msg, &[&payload]).await?;
+                    }
+                }
+                continue;
+            }
+            ev = clip_ev_rx.recv(), if clip_open => {
+                match ev {
+                    Some(ev) => clipboard.on_local_event(ev),
+                    None => clip_open = false,
+                }
+                continue;
+            }
+        };
+
+        let msg = match msg {
+            Some(Inbound::Msg(msg)) => msg,
+            Some(Inbound::Clipboard(msg, payload)) => {
+                clipboard.on_peer_msg(msg, payload);
+                continue;
+            }
+            None => {
+                tracing::info!(side, "edge-control client disconnected");
+                break;
+            }
+        };
+
+        match msg {
+            ClientMsg::Key { keycode, pressed } => {
+                let _ = input.send(InputCmd::Key {
+                    code: keycode,
+                    pressed,
+                });
+            }
+            ClientMsg::PointerMotion { x, y } => {
+                let _ = input.send(InputCmd::Motion { x, y });
+            }
+            ClientMsg::PointerButton { button, pressed } => {
+                let _ = input.send(InputCmd::Button { button, pressed });
+            }
+            ClientMsg::PointerAxis {
+                axis,
+                value,
+                discrete,
+                stop,
+            } => {
+                let _ = input.send(InputCmd::Axis {
+                    axis,
+                    value,
+                    discrete,
+                    stop,
+                });
+            }
+            ClientMsg::Ping { t } => {
+                writer
+                    .write_msg(&ServerMsg::Pong {
+                        t,
+                        server_now_ms: now_ms(),
+                    })
+                    .await?;
+            }
+            ClientMsg::Bye => {
+                tracing::info!(side, "edge-control client sent Bye");
+                break;
+            }
+            ClientMsg::Pong { .. }
+            | ClientMsg::FrameAck { .. }
+            | ClientMsg::RequestKeyframe
+            | ClientMsg::Resize { .. }
+            | ClientMsg::ClipboardData { .. }
+            | ClientMsg::ClipboardOffer { .. }
+            | ClientMsg::ClipboardRequest { .. }
+            | ClientMsg::ClipboardAck { .. }
+            | ClientMsg::ClipboardAbort { .. }
+            | ClientMsg::Keymap { .. } => {}
+            ClientMsg::Hello { .. } => anyhow::bail!("unexpected second Hello"),
+        }
+    }
+
+    let _ = input.send(InputCmd::ReleaseAll);
     Ok(())
 }
 

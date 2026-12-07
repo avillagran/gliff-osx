@@ -292,7 +292,11 @@ mod mac {
     /// Download and install the standalone cross-platform `Gliff.app` client
     /// from `avillagran/gliff` into `/Applications/Gliff.app` (or `~/Applications/Gliff.app`)
     /// along with a `gliff` CLI wrapper script in `/usr/local/bin` or `~/.local/bin`.
-    pub fn install_client(launch: bool) -> Result<PathBuf> {
+    ///
+    /// When `full` is true, installs the full-fork release (`v0.4.3-full`) with
+    /// `--stdio --fullscreen`, automatic SSH credential saving, and foreign
+    /// desktop support (RDP / RustDesk / VNC).
+    pub fn install_client(launch: bool, full: bool) -> Result<PathBuf> {
         let arch = match std::env::consts::ARCH {
             "aarch64" => "arm64",
             "x86_64" => "x86_64",
@@ -300,7 +304,15 @@ mod mac {
         };
         let archive_name = format!("Gliff-macos-{arch}.tar.gz");
         let url = std::env::var("GLIFF_CLIENT_URL").unwrap_or_else(|_| {
-            format!("https://github.com/avillagran/gliff/releases/latest/download/{archive_name}")
+            if full {
+                format!(
+                    "https://github.com/avillagran/gliff/releases/download/v0.4.3-full/{archive_name}"
+                )
+            } else {
+                format!(
+                    "https://github.com/avillagran/gliff/releases/latest/download/{archive_name}"
+                )
+            }
         });
 
         let stage =
@@ -510,7 +522,7 @@ mod stub {
         bail!("--install is only supported on macOS")
     }
 
-    pub fn install_client(_launch: bool) -> Result<std::path::PathBuf> {
+    pub fn install_client(_launch: bool, _full: bool) -> Result<std::path::PathBuf> {
         bail!("--install-client is only supported on macOS")
     }
 

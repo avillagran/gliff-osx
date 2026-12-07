@@ -627,6 +627,10 @@ impl Handler for ClientHandler {
             return Ok(());
         }
 
+        if is_viewer_exec_request(trimmed) {
+            return self.spawn_viewer_relay(channel_id, channel, session).await;
+        }
+
         let mut cfg = (*self.base_session_cfg).clone();
         apply_exec_flags(&cmdline, &mut cfg);
         let output_is_auto = cfg
@@ -634,7 +638,7 @@ impl Handler for ClientHandler {
             .as_deref()
             .map(str::trim)
             .is_none_or(|o| o.is_empty() || o.eq_ignore_ascii_case("auto"));
-        if output_is_auto {
+        if cfg.control.is_none() && output_is_auto {
             if let Some(user_output) = self.auth_user.as_deref().and_then(parse_user_output) {
                 tracing::info!(user = ?self.auth_user, output = %user_output, "selecting monitor from SSH username");
                 cfg.output = Some(user_output);
@@ -652,7 +656,11 @@ impl Handler for ClientHandler {
             .map(|a| a.ip().to_string())
             .unwrap_or_else(|| "unknown".into());
         let user_label = self.auth_user.clone().unwrap_or_else(|| "unknown".into());
-        let output_label = cfg.output.clone().unwrap_or_else(|| "DISPLAY1".into());
+        let output_label = if let Some(side) = &cfg.control {
+            format!("CONTROL ({side})")
+        } else {
+            cfg.output.clone().unwrap_or_else(|| "DISPLAY1".into())
+        };
 
         std::thread::Builder::new()
             .name("gliff-osx-session".into())
@@ -690,6 +698,127 @@ impl Handler for ClientHandler {
     }
 }
 
+impl ClientHandler {
+    /// Bridge an incoming `use-as-screen` SSH exec request directly to the local
+    /// macOS `Gliff.app` viewer (`gliff --stdio --fullscreen`), so a remote
+    /// Hyprland machine can use this Mac as an additional monitor over port 2222.
+    async fn spawn_viewer_relay(
+        &mut self,
+        channel_id: ChannelId,
+        channel: Channel<Msg>,
+        session: &mut Session,
+    ) -> Result<()> {
+        session.channel_success(channel_id)?;
+        let handle = session.handle();
+        let stream = channel.into_stream();
+        let (mut ssh_rd, mut ssh_wr) = tokio::io::split(stream);
+        let status = self.status.clone();
+        let peer_label = self
+            .peer_addr
+            .map(|a| a.ip().to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let user_label = self.auth_user.clone().unwrap_or_else(|| "unknown".into());
+
+        let Some(viewer_bin) = find_gliff_viewer_bin() else {
+            let msg = "gliff is not installed on this Mac (install Gliff.app with `gliff-osx --install-client --full-client`)\n";
+            let _ = handle.extended_data(channel_id, 1, msg).await;
+            let _ = handle.exit_status_request(channel_id, 127).await;
+            let _ = handle.eof(channel_id).await;
+            let _ = handle.close(channel_id).await;
+            return Ok(());
+        };
+
+        tokio::spawn(async move {
+            let _session_guard =
+                status.register_session(peer_label, user_label, "SCREEN (viewer)".into());
+            tracing::info!(
+                bin = %viewer_bin.display(),
+                "starting local Gliff viewer for use-as-screen"
+            );
+
+            let mut cmd = tokio::process::Command::new(&viewer_bin);
+            cmd.args(["--stdio", "--fullscreen"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    let msg = format!(
+                        "gliff-osx: failed to launch {}: {e}\n",
+                        viewer_bin.display()
+                    );
+                    let _ = handle.extended_data(channel_id, 1, msg).await;
+                    let _ = handle.exit_status_request(channel_id, 1).await;
+                    let _ = handle.eof(channel_id).await;
+                    let _ = handle.close(channel_id).await;
+                    return;
+                }
+            };
+
+            let mut child_in = child.stdin.take().expect("piped stdin");
+            let mut child_out = child.stdout.take().expect("piped stdout");
+            let child_err = child.stderr.take().expect("piped stderr");
+
+            let err_handle = handle.clone();
+            let err_task = tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut err = child_err;
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = err.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let _ = err_handle
+                        .extended_data(channel_id, 1, buf[..n].to_vec())
+                        .await;
+                }
+            });
+
+            let to_child = tokio::io::copy(&mut ssh_rd, &mut child_in);
+            let from_child = tokio::io::copy(&mut child_out, &mut ssh_wr);
+            tokio::select! {
+                _ = to_child => {}
+                _ = from_child => {}
+            }
+            drop(child_in);
+            let _ = child.kill().await;
+            let exit_code = child.wait().await.ok().and_then(|s| s.code()).unwrap_or(0) as u32;
+            let _ = err_task.await;
+            let _ = handle.exit_status_request(channel_id, exit_code).await;
+            let _ = handle.eof(channel_id).await;
+            let _ = handle.close(channel_id).await;
+        });
+
+        Ok(())
+    }
+}
+
+/// Detect a `use-as-screen` SSH viewer request (either `gliff --stdio --fullscreen`
+/// directly or `avillagran/gliff`'s `display.rs` `REMOTE_SCRIPT`).
+pub fn is_viewer_exec_request(cmdline: &str) -> bool {
+    let trimmed = cmdline.trim();
+    trimmed.contains("--stdio") && trimmed.contains("--fullscreen")
+}
+
+fn find_gliff_viewer_bin() -> Option<PathBuf> {
+    if let Some(app) = crate::status::find_gliff_client_app() {
+        let bin = app.join("Contents").join("MacOS").join("gliff");
+        if bin.is_file() {
+            return Some(bin);
+        }
+    }
+    [
+        Some(PathBuf::from("/usr/local/bin/gliff")),
+        dirs::home_dir().map(|h| h.join(".local/bin/gliff")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|cand| cand.is_file())
+}
+
 /// Parse optional `gliff-server` flags from the SSH `exec` command line.
 pub fn apply_exec_flags(cmdline: &str, cfg: &mut session::Config) {
     let tokens: Vec<&str> = cmdline.split_whitespace().collect();
@@ -701,6 +830,12 @@ pub fn apply_exec_flags(cmdline: &str, cfg: &mut session::Config) {
             "--output" => {
                 if let Some(&val) = tokens.get(i + 1) {
                     cfg.output = Some(val.to_owned());
+                    i += 1;
+                }
+            }
+            "--control" => {
+                if let Some(&val) = tokens.get(i + 1) {
+                    cfg.control = Some(val.to_owned());
                     i += 1;
                 }
             }
@@ -720,6 +855,9 @@ pub fn apply_exec_flags(cmdline: &str, cfg: &mut session::Config) {
             }
             arg if arg.starts_with("--output=") => {
                 cfg.output = Some(arg["--output=".len()..].to_owned());
+            }
+            arg if arg.starts_with("--control=") => {
+                cfg.control = Some(arg["--control=".len()..].to_owned());
             }
             arg if arg.starts_with("--video=") => {
                 cfg.video = gliff_sw::VideoMode::resolve(Some(&arg["--video=".len()..]));
@@ -762,6 +900,7 @@ mod tests {
     fn parses_gliff_exec_flags() {
         let mut cfg = session::Config {
             output: None,
+            control: None,
             low_bandwidth: false,
             bitrate: None,
             video: VideoMode::Gpu,
@@ -772,9 +911,21 @@ mod tests {
             &mut cfg,
         );
         assert_eq!(cfg.output.as_deref(), Some("DISPLAY2"));
+        assert!(cfg.control.is_none());
         assert!(cfg.low_bandwidth);
         assert_eq!(cfg.video, VideoMode::Cpu);
         assert_eq!(cfg.bitrate, Some(12_000_000));
+
+        apply_exec_flags("gliff-server --stdio --control left", &mut cfg);
+        assert_eq!(cfg.control.as_deref(), Some("left"));
+
+        assert!(is_viewer_exec_request(
+            "sh -c 'if \"$1\" --help 2>/dev/null | grep -q -- --stdio; then exec \"$1\" --stdio --fullscreen; fi' gliff gliff node"
+        ));
+        assert!(is_viewer_exec_request("gliff --stdio --fullscreen"));
+        assert!(!is_viewer_exec_request(
+            "gliff-server --stdio --output DISPLAY1"
+        ));
     }
 
     #[test]

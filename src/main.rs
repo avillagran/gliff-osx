@@ -76,6 +76,11 @@ struct Cli {
     #[arg(long)]
     install_client: bool,
 
+    /// Install the full-fork `Gliff.app` client (with `--stdio --fullscreen`,
+    /// automatic SSH credential saving, and RDP/RustDesk/VNC support).
+    #[arg(long, requires = "install_client")]
+    full_client: bool,
+
     /// Unload the `LaunchAgent` and remove `/Applications/GliffOSX.app`.
     #[arg(long)]
     uninstall: bool,
@@ -109,6 +114,11 @@ struct Cli {
     /// Mirror a named macOS display (e.g. `DISPLAY1`, `2`, `all`), or `auto` for primary.
     #[arg(long)]
     output: Option<String>,
+
+    /// Edge-control mode (input + clipboard only, no video): side of this Mac
+    /// where the controlling machine's screens sit (`left`, `right`, `above`, `below`).
+    #[arg(long, value_parser = ["left", "right", "above", "below"])]
+    control: Option<String>,
 
     /// Single 4:2:0 stream instead of 4:4:4 (lower bandwidth).
     #[arg(long)]
@@ -178,7 +188,7 @@ fn main() -> Result<()> {
             )?;
         }
         if cli.install_client {
-            let dest = service::install_client(false)?;
+            let dest = service::install_client(false, cli.full_client)?;
             println!("Installed Gliff client at {}", dest.display());
         }
         return Ok(());
@@ -234,6 +244,7 @@ fn main() -> Result<()> {
 
     let cfg = session::Config {
         output: cli.output.clone(),
+        control: cli.control.clone(),
         low_bandwidth: cli.low_bandwidth,
         bitrate: cli.bitrate,
         video: gliff_sw::VideoMode::resolve(cli.video.as_deref()),
