@@ -281,7 +281,7 @@ mod mac {
             }
             ACTION_OPEN_OR_INSTALL_CLIENT => {
                 if let Some(app_path) = status::find_gliff_client_app() {
-                    open_path(&app_path);
+                    open_new_client_instance(&app_path);
                 } else if !CLIENT_INSTALLING.swap(true, Ordering::AcqRel) {
                     std::thread::Builder::new()
                         .name("gliff-install-client".into())

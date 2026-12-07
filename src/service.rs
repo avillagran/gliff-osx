@@ -162,12 +162,12 @@ mod mac {
         let domain = format!("gui/{uid}/{AGENT_LABEL}");
         let _ = Command::new("launchctl")
             .args(["bootout", &domain])
-            .status();
+            .output();
         if plist.exists() {
             let gui = format!("gui/{uid}");
             let _ = Command::new("launchctl")
                 .args(["bootout", &gui, &plist.display().to_string()])
-                .status();
+                .output();
         }
     }
 

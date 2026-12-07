@@ -2,13 +2,12 @@
 set -euo pipefail
 
 # Full-fork macOS installer for Gliff:
-# - Installs GliffOSX.app (native macOS server with menu bar tray, app icon,
-#   `--control` edge-control receiver, and `use-as-screen` viewer relay)
-# - Installs Gliff.app built from avillagran/gliff full fork (`v0.4.3-full`):
-#   * Native macOS keyboard & mouse edge control (`CGEventTap` + header mouse/position buttons)
-#   * `--stdio --fullscreen` (so Linux Hyprland can use this Mac as an additional monitor)
-#   * Automatic SSH credential saving (Keychain / authorized_keys) & host-key update prompt
-#   * Foreign desktops (RDP, RustDesk, VNC) & multi-monitor picker
+# - Installs ONE unified Developer-ID-signed `/Applications/Gliff.app` containing:
+#   * Native macOS server (`gliff-osx`) with menu bar tray, LaunchAgent, `--control`
+#     edge-control receiver, and `use-as-screen` viewer relay
+#   * Full-fork GTK4 client (`gliff`) with native macOS edge control (`CGEventTap`),
+#     hide-to-tray menu, Cmd+Space/system shortcut capture, `--stdio --fullscreen`,
+#     automatic SSH credential saving, and multi-monitor picker
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install-full.sh | bash

@@ -14,6 +14,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static void set_err(char *buf, size_t cap, const char *msg) {
     if (!buf || cap == 0) {
@@ -1634,7 +1635,7 @@ static NSImage *create_gliff_menubar_icon(void) {
     return img;
 }
 
-@interface GliffTrayController : NSObject <NSMenuDelegate>
+@interface GliffTrayController : NSObject <NSMenuDelegate, NSApplicationDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
 @property (nonatomic, strong) NSMenu *menu;
 @property (nonatomic, assign) GliffTrayMenuOpenCallback onMenuOpen;
@@ -1642,7 +1643,93 @@ static NSImage *create_gliff_menubar_icon(void) {
 @property (nonatomic, assign) void *ctx;
 @end
 
+static NSString *resolve_gliff_app_bundle_path(void) {
+    NSString *bundlePath = [[NSBundle mainBundle] bundlePath];
+    if (bundlePath && [bundlePath.pathExtension isEqualToString:@"app"]) {
+        NSString *clientBin = [bundlePath stringByAppendingPathComponent:@"Contents/MacOS/gliff"];
+        if ([[NSFileManager defaultManager] isExecutableFileAtPath:clientBin]) {
+            return bundlePath;
+        }
+    }
+    NSArray<NSString *> *candidates = @[
+        @"/Applications/Gliff.app",
+        [NSHomeDirectory() stringByAppendingPathComponent:@"Applications/Gliff.app"],
+    ];
+    for (NSString *cand in candidates) {
+        NSString *clientBin = [cand stringByAppendingPathComponent:@"Contents/MacOS/gliff"];
+        if ([[NSFileManager defaultManager] isExecutableFileAtPath:clientBin]) {
+            return cand;
+        }
+    }
+    return nil;
+}
+
+static BOOL focus_running_gliff_client_on_main(void) {
+    pid_t selfPid = getpid();
+    NSArray<NSRunningApplication *> *apps = [[NSWorkspace sharedWorkspace] runningApplications];
+    BOOL found = NO;
+    for (NSRunningApplication *app in apps) {
+        if (app.processIdentifier == selfPid || app.terminated) {
+            continue;
+        }
+        NSString *exeName = app.executableURL.lastPathComponent;
+        BOOL isGliffBin = exeName && [exeName isEqualToString:@"gliff-bin"];
+        BOOL isOtherGliffBundleProc =
+            app.bundleIdentifier &&
+            [app.bundleIdentifier isEqualToString:@"com.omacom.gliff"] &&
+            !(exeName && [exeName isEqualToString:@"gliff-osx"]);
+        if (!isGliffBin && !isOtherGliffBundleProc) {
+            continue;
+        }
+        found = YES;
+        #pragma clang diagnostic push
+        #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+        #pragma clang diagnostic pop
+    }
+    if (found) {
+        // Wake any Gliff client currently minimized to the menu bar tray.
+        [[NSDistributedNotificationCenter defaultCenter]
+            postNotificationName:@"com.omacom.gliff.showWindow"
+                          object:nil
+                        userInfo:nil
+              deliverImmediately:YES];
+    }
+    return found;
+}
+
+static void launch_new_gliff_client_instance(void) {
+    NSString *appPath = resolve_gliff_app_bundle_path();
+    if (!appPath) {
+        return;
+    }
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+    task.arguments = @[ @"-n", appPath ];
+    NSError *err = nil;
+    [task launchAndReturnError:&err];
+}
+
+static void gliff_open_or_focus_client_on_main(void) {
+    @autoreleasepool {
+        if (!focus_running_gliff_client_on_main()) {
+            launch_new_gliff_client_instance();
+        }
+    }
+}
+
 @implementation GliffTrayController
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    (void)sender;
+    (void)flag;
+    // In the unified Gliff.app bundle, LaunchServices delivers Finder/Spotlight/
+    // `open /Applications/Gliff.app` reopen events to the already-running
+    // `gliff-osx` server process. Forward them to the GTK client window (or
+    // launch a fresh `gliff` client instance if none is running).
+    gliff_open_or_focus_client_on_main();
+    return NO;
+}
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     (void)menu;
@@ -1698,6 +1785,7 @@ void gliff_tray_run(
         ctrl.onMenuOpen = on_menu_open;
         ctrl.onAction = on_action;
         ctrl.ctx = ctx;
+        app.delegate = ctrl;
 
         NSStatusItem *item = [[NSStatusBar systemStatusBar]
             statusItemWithLength:NSVariableStatusItemLength];
@@ -1750,6 +1838,7 @@ void gliff_tray_run(
             [[NSStatusBar systemStatusBar] removeStatusItem:g_tray.statusItem];
             g_tray.statusItem = nil;
         }
+        app.delegate = nil;
         g_tray = nil;
     }
 }
@@ -1846,24 +1935,7 @@ void gliff_open_path(const char *path) {
 
 void gliff_show_client_window(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        @autoreleasepool {
-            // Wake any Gliff client currently minimized to the menu bar tray.
-            [[NSDistributedNotificationCenter defaultCenter]
-                postNotificationName:@"com.omacom.gliff.showWindow"
-                              object:nil
-                            userInfo:nil
-                  deliverImmediately:YES];
-
-            // Also bring any visible running Gliff client window to the front.
-            NSArray<NSRunningApplication *> *apps =
-                [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.omacom.gliff"];
-            for (NSRunningApplication *app in apps) {
-                #pragma clang diagnostic push
-                #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
-                #pragma clang diagnostic pop
-            }
-        }
+        gliff_open_or_focus_client_on_main();
     });
 }
 
