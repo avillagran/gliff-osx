@@ -11,8 +11,8 @@ Text stays sharp. Just like Gliff on Linux, `gliff-osx` sends full-resolution co
 - **4:4:4 GPU video by default:** Zero-copy `ScreenCaptureKit` (`IOSurface` / `CVPixelBuffer`) → Metal compute shader ([`shaders/split.metal`](shaders/split.metal)) → dual `VideoToolbox` hardware H.264 encoders (`High` profile, CABAC, zero B-frames), with automatic OpenH264 CPU fallback.
 - **Single-binary embedded SSH server:** Pure Rust (`russh`), public-key auth only, running directly in the user's Aqua desktop session.
 - **One-click approval for new Linux machines:** When a new SSH key connects, macOS displays a native confirmation alert (`CFUserNotificationDisplayAlert`) with the source IP and SHA-256 fingerprint (defaults to **Deny**, auto-denies in 45 s). Click **Allow** once to save it to `authorized_keys` — or disable prompts with `--no-prompt-new-keys`.
-- **Single unified, Developer-ID-signed `/Applications/Gliff.app`:** The full macOS installer ships **one** app bundle (`/Applications/Gliff.app`, `com.omacom.gliff`) containing both the GTK4 client (`gliff`) and the embedded macOS SSH server + menu bar tray (`gliff-osx`). One icon in `/Applications`, one Accessibility & Screen Recording entry in System Settings, and a stable Developer ID signature (`TeamIdentifier=2Q24AA49X5`) so macOS remembers your permissions across upgrades.
-- **External monitor, native macOS edge-control & system shortcut capture:** Works with [`avillagran/gliff`](https://github.com/avillagran/gliff)'s full-fork patches: drive another machine's keyboard & mouse across your Mac's screen edges (`CGEventTap`, works even unfocused or minimized to the menu bar tray with **Show Window** / **New Window**), capture `Cmd+Space` (`Super+Space`) & system shortcuts inside the viewer window, accept `--control <side>` as a receiver, and relay `use-as-screen` (`gliff --stdio --fullscreen`) over port `2222`.
+- **Single unified, Developer-ID-signed `/Applications/Gliff.app`:** The full macOS installer ships **one** app bundle (`/Applications/Gliff.app`, `com.omacom.gliff`) containing both the GTK4 client (`gliff`) and the embedded macOS SSH server + menu bar tray (`gliff-osx`). One icon in `/Applications`, one Accessibility & Screen Recording entry in System Settings, Finder/Spotlight reopen forwarding to the client window, and a stable Developer ID signature (`TeamIdentifier=2Q24AA49X5`) so macOS remembers your permissions across upgrades.
+- **Native macOS edge-control, system shortcut capture & Low-Latency Wi-Fi:** Works with [`avillagran/gliff`](https://github.com/avillagran/gliff)'s full-fork patches: drive another machine's keyboard & mouse across your Mac's screen edges (`CGEventTap` with App Nap disabled, pointer motion coalescing, and minimal cursor warps — works even unfocused or minimized to the menu bar tray with **Show Window** / **New Window**), capture `Cmd+Space` (`Super+Space`) & system shortcuts inside the viewer window, toggle **Low-Latency Wi-Fi (Pause AWDL)** from the header bar / Settings / tray to eliminate macOS's periodic 60–90 ms AirDrop Wi-Fi spikes while Gliff is open (restores automatically on quit), accept `--control <side>` as a receiver, and relay `use-as-screen` (`gliff --stdio --fullscreen`) over port `2222`.
 - **Multi-monitor, Retina scaling, combined desktop, and simultaneous clients:** Open individual displays (`mac`, `2@mac`, `display2@mac`), composite every monitor (even mixed Retina + 1× DPI) into one continuous virtual desktop (`all@mac`), or connect multiple Linux machines at once through a shared per-display `ScreenCaptureKit` hub.
 - **Native input, hardware cursor, and bidirectional clipboard:** Linux evdev → macOS `CGKeyCode` (`Command`/`Option`/`Control` flags, drag events, multi-click streaks, smooth/discrete scroll), `NSCursor` hardware shapes, and `NSPasteboard` sync (UTF-8 text, PNG/TIFF images, and files).
 
@@ -22,7 +22,7 @@ Text stays sharp. Just like Gliff on Linux, `gliff-osx` sends full-resolution co
 
 **Recommended — Unified signed install (`Gliff.app` client + server in one app, Developer ID signed):**
 
-Installs a single `/Applications/Gliff.app` containing both the full-fork client (native macOS keyboard & mouse edge control, minimize-to-tray with **Show Window** / **New Window**, `Cmd+Space` / `Super+Space` capture, `--stdio --fullscreen`, automatic SSH credential saving, RDP / RustDesk / VNC) and the native macOS SSH server + menu bar tray (`gliff-osx`):
+Installs a single Developer-ID-signed `/Applications/Gliff.app` containing both the full-fork client (native macOS keyboard & mouse edge control, **Low-Latency Wi-Fi (Pause AWDL)** toggle, minimize-to-tray with **Show Window** / **New Window**, `Cmd+Space` / `Super+Space` capture, `--stdio --fullscreen`, automatic SSH credential saving, RDP / RustDesk / VNC) and the native macOS SSH server + menu bar tray (`gliff-osx`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install-full.sh | bash
@@ -106,16 +106,17 @@ ssh mac status     # Show version, PID, Screen Recording & Accessibility TCC sta
 - **Inspect server logs:** Logs live in `~/Library/Application Support/gliff-osx/gliff-osx.log`.
 - **Rule out VideoToolbox hardware issues:** Connect with `gliff --server-bin 'gliff-server --video cpu' mac` to force OpenH264 on CPU.
 - **macOS Gatekeeper warning on downloaded binary:** If macOS blocks `/tmp/gliff-osx` on first run, clear the quarantine attribute once: `xattr -d com.apple.quarantine /tmp/gliff-osx`.
-- **macOS Firewall blocking port 2222:** If the macOS Application Firewall is enabled, allow incoming connections for **GliffOSX** in **System Settings → Network → Firewall**.
+- **Periodic mouse stutter on macOS Wi-Fi (especially Starlink or DFS channels):** macOS `awdl0` (AirDrop/Handoff) hops off-channel every ~491 ms for 60–90 ms. Click the **Wi-Fi** icon in Gliff's header bar (or **Settings → Low-Latency Wi-Fi (Pause AWDL)**) to pause `awdl0` while Gliff is open — AirDrop/Handoff restore automatically when you toggle it off or quit Gliff.
+- **macOS Firewall blocking port 2222:** If the macOS Application Firewall is enabled, allow incoming connections for **Gliff** in **System Settings → Network → Firewall**.
 
 ## CLI options
 
 | Flag | Description |
 | --- | --- |
-| `--install` | Install `/Applications/GliffOSX.app` (with icon & menu bar tray), ad-hoc sign, and load the `LaunchAgent`. |
+| `--install` | Install `gliff-osx` inside `/Applications/Gliff.app` (preserving Developer ID signatures and removing legacy `GliffOSX.app`, or standalone `/Applications/GliffOSX.app` with `--server-only`) and load the `LaunchAgent`. |
 | `--install-client` | Download and install the standalone macOS `Gliff.app` client and `gliff` CLI wrapper (can be combined with `--install`). |
-| `--full-client` | With `--install-client`, install the full-fork `Gliff.app` client (`v0.4.3-full`: macOS edge-control buttons, `--stdio --fullscreen`, automatic SSH save, RDP/RustDesk/VNC). |
-| `--uninstall` | Unload the `LaunchAgent` and remove `/Applications/GliffOSX.app` and symlink. |
+| `--full-client` | With `--install-client`, install the Developer-ID-signed full-fork `Gliff.app` (`v0.4.3-full`: unified client + server, macOS edge control, Low-Latency Wi-Fi toggle, `Cmd+Space` capture, `--stdio --fullscreen`, RDP/RustDesk/VNC). |
+| `--uninstall` | Unload the `LaunchAgent` and remove the installed server bundle and symlink. |
 | `--no-tray` | Disable the macOS menu bar status icon (run headless in SSH server mode). |
 | `--control <side>` | Edge-control mode (`left`, `right`, `above`, `below`): input + clipboard only, no video. |
 | `--check-permissions` | Print Screen Recording & Accessibility TCC status (prompting macOS if missing). |
