@@ -32,6 +32,14 @@ if [[ "$server_only" != true ]]; then
     if [[ "$full_client" == true || "$full_client" == 1 ]]; then
         install_args+=(--full-client)
     fi
+    # Ensure brand-new macOS users have an SSH keypair so connecting to
+    # gliff-win / gliff-osx (public-key auth with 1-click desktop Allow) works
+    # out of the box with zero manual ssh-keygen setup.
+    if [[ ! -f "$HOME/.ssh/id_ed25519" && ! -f "$HOME/.ssh/id_ecdsa" && ! -f "$HOME/.ssh/id_rsa" ]] && command -v ssh-keygen >/dev/null 2>&1; then
+        mkdir -p "$HOME/.ssh"
+        chmod 700 "$HOME/.ssh"
+        ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519" -C "gliff@$(hostname -s 2>/dev/null || echo mac)" || true
+    fi
     # Close any running Gliff client so the upgraded bundle takes effect cleanly.
     pkill -x gliff-bin 2>/dev/null || true
 fi
