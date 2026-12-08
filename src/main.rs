@@ -19,10 +19,11 @@ mod status;
 mod tray;
 mod writer;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use gliff_cua::{CuaManager, CuaPaths, HostOptions, PermissionMode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 
@@ -136,6 +137,128 @@ struct Cli {
     /// Keep dual-stream 4:4:4 colour on the CPU pipeline too.
     #[arg(long)]
     full_chroma: bool,
+
+    /// Allow remote agents to control this Mac through CUA (`cua-driver`
+    /// over `gliff mcp`). Persists `enabled = true` in `cua.json`; a running
+    /// server picks it up without a restart. Off by default.
+    #[arg(long, conflicts_with = "disable_cua")]
+    allow_cua: bool,
+
+    /// Turn CUA agent control off (persists `enabled = false` in `cua.json`
+    /// and stops the driver daemon and every agent session).
+    #[arg(long)]
+    disable_cua: bool,
+
+    /// CUA permission mode persisted in `cua.json`: `standard` (driver
+    /// approvals for risky actions) or `unrestricted` (no approvals at all).
+    #[arg(long, value_name = "MODE")]
+    cua_permission_mode: Option<PermissionMode>,
+
+    /// Download and checksum-verify the official `cua-driver` into the data
+    /// directory (does not enable CUA; combine with `--allow-cua` for that).
+    #[arg(long)]
+    install_cua: bool,
+}
+
+/// macOS bundle id of the unified `/Applications/Gliff.app`, reported to the
+/// driver so its Accessibility and Screen Recording grants are reused.
+const CUA_HOST_BUNDLE_ID: &str = "com.omacom.gliff";
+
+/// The CUA changes requested on the command line.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct CuaSetup {
+    enabled: Option<bool>,
+    mode: Option<PermissionMode>,
+    install_driver: bool,
+}
+
+impl CuaSetup {
+    fn from_cli(cli: &Cli) -> Self {
+        let enabled = if cli.allow_cua {
+            Some(true)
+        } else if cli.disable_cua {
+            Some(false)
+        } else {
+            None
+        };
+        Self {
+            enabled,
+            mode: cli.cua_permission_mode,
+            install_driver: cli.install_cua,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The CUA layout for gliff-osx: `cua.json` and the managed `bin/cua-driver`
+/// live in the data directory; the daemon socket stays in
+/// `~/Library/Caches/gliff/cua.sock`.
+fn cua_paths(data_dir: &Path) -> CuaPaths {
+    CuaPaths::default_for_host(Some(data_dir))
+}
+
+fn cua_host_options(paths: CuaPaths) -> HostOptions {
+    HostOptions {
+        host_bundle_id: Some(CUA_HOST_BUNDLE_ID.into()),
+        ..HostOptions::new(paths)
+    }
+}
+
+fn build_cua_manager(data_dir: &Path) -> CuaManager {
+    CuaManager::new(cua_host_options(cua_paths(data_dir)))
+}
+
+/// Persist the requested CUA settings and install the driver if asked.
+/// Returns one human-readable line per change.
+async fn apply_cua_setup(setup: &CuaSetup, cua: &CuaManager) -> Result<Vec<String>> {
+    let mut report = Vec::new();
+    let config_file = cua.paths().config_file.display().to_string();
+    if let Some(mode) = setup.mode {
+        cua.set_permission_mode(mode).await?;
+        report.push(format!("CUA permission mode set to {mode} ({config_file})"));
+    }
+    if let Some(enabled) = setup.enabled {
+        cua.set_enabled(enabled).await?;
+        report.push(format!(
+            "CUA agent control {} ({config_file})",
+            if enabled { "enabled" } else { "disabled" }
+        ));
+    }
+    if setup.install_driver {
+        let installed = cua.install(None).await.context("installing cua-driver")?;
+        report.push(format!(
+            "Installed cua-driver {} at {} (sha256 {})",
+            installed.version, installed.path, installed.sha256
+        ));
+    }
+    Ok(report)
+}
+
+/// Run [`apply_cua_setup`] on a private runtime. With `--install`, a failed
+/// driver download is reported but does not fail the server install.
+fn run_cua_setup(setup: &CuaSetup, data_dir: &Path, with_install: bool) -> Result<()> {
+    let cua = build_cua_manager(data_dir);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    match rt.block_on(apply_cua_setup(setup, &cua)) {
+        Ok(report) => {
+            for line in report {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        Err(e) if with_install => {
+            eprintln!(
+                "warning: CUA setup failed: {e:#}\n  retry with `gliff-osx --install-cua` or from the menu bar"
+            );
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn init_logging(log_file: Option<&std::path::Path>) {
@@ -169,11 +292,12 @@ fn main() -> Result<()> {
     let prompt_new_keys = !cli.no_prompt_new_keys;
 
     init_logging(cli.log_file.as_deref());
+    let with_install = cli.install || cli.install_client;
 
     if let Some(key) = &cli.add_key {
         let path = ssh_server::add_authorized_key(key, cli.data_dir.as_deref())?;
         eprintln!("Authorized key saved to {}", path.display());
-        if !cli.install && !cli.install_client {
+        if !with_install {
             return Ok(());
         }
     }
@@ -191,6 +315,19 @@ fn main() -> Result<()> {
                 cli.no_tray,
             )?;
         }
+    }
+
+    // CUA settings are persisted in `cua.json`, which a running server
+    // re-reads on every request, so they apply without a restart.
+    let cua_setup = CuaSetup::from_cli(&cli);
+    if !cua_setup.is_empty() {
+        let data_dir = match cli.data_dir.clone() {
+            Some(d) => d,
+            None => platform::data_dir()?,
+        };
+        run_cua_setup(&cua_setup, &data_dir, with_install)?;
+    }
+    if with_install || (!cua_setup.is_empty() && !cli.uninstall) {
         return Ok(());
     }
     if cli.uninstall {
@@ -302,7 +439,8 @@ fn main() -> Result<()> {
     } else {
         cli.authorized_keys
     };
-    let status = status::ServerStatus::new(cli.ssh.clone(), resolved_data_dir, cli.log_file);
+    let cua = build_cua_manager(&resolved_data_dir);
+    let status = status::ServerStatus::new(cli.ssh.clone(), resolved_data_dir, cli.log_file, cua);
     let opts = ssh_server::SshOptions {
         listen_addr: cli.ssh,
         host_key_path,
@@ -414,4 +552,125 @@ fn validate_listen_addresses(addresses: &[std::net::SocketAddr], allow_remote: b
         "unauthenticated --listen requires a loopback address; pass --allow-remote to expose it on the network"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn try_parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("gliff-osx").chain(args.iter().copied()))
+    }
+
+    fn parse(args: &[&str]) -> Cli {
+        try_parse(args).unwrap()
+    }
+
+    #[test]
+    fn cua_flags_default_to_no_change() {
+        let cli = parse(&[]);
+        assert!(!cli.allow_cua && !cli.disable_cua && !cli.install_cua);
+        assert_eq!(cli.cua_permission_mode, None);
+        assert!(CuaSetup::from_cli(&cli).is_empty());
+    }
+
+    #[test]
+    fn parses_cua_flags() {
+        let cli = parse(&[
+            "--install",
+            "--install-cua",
+            "--allow-cua",
+            "--cua-permission-mode",
+            "unrestricted",
+        ]);
+        assert_eq!(
+            CuaSetup::from_cli(&cli),
+            CuaSetup {
+                enabled: Some(true),
+                mode: Some(PermissionMode::Unrestricted),
+                install_driver: true,
+            }
+        );
+
+        let cli = parse(&["--disable-cua"]);
+        assert_eq!(CuaSetup::from_cli(&cli).enabled, Some(false));
+
+        let cli = parse(&["--cua-permission-mode=Standard"]);
+        assert_eq!(cli.cua_permission_mode, Some(PermissionMode::Standard));
+
+        let cli = parse(&["--install-cua"]);
+        assert!(CuaSetup::from_cli(&cli).install_driver);
+    }
+
+    #[test]
+    fn rejects_conflicting_or_unknown_cua_flags() {
+        assert!(try_parse(&["--allow-cua", "--disable-cua"]).is_err());
+        assert!(try_parse(&["--cua-permission-mode", "root"]).is_err());
+        assert!(try_parse(&["--cua-permission-mode"]).is_err());
+    }
+
+    #[test]
+    fn cua_state_lives_in_the_data_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cua = build_cua_manager(tmp.path());
+        assert_eq!(cua.paths().config_file, tmp.path().join("cua.json"));
+        assert_eq!(
+            cua.paths().managed_bin,
+            tmp.path().join("bin").join(gliff_cua::DRIVER_BIN_NAME)
+        );
+        assert!(!cua.paths().socket_path.starts_with(tmp.path()));
+        assert_eq!(
+            cua.options().host_bundle_id.as_deref(),
+            Some(CUA_HOST_BUNDLE_ID)
+        );
+        assert_eq!(cua.options().override_enabled, None);
+    }
+
+    #[tokio::test]
+    async fn cua_setup_persists_to_cua_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Socket inside the temp dir: disabling probes it to stop the daemon.
+        let runtime = tmp.path().as_os_str().to_owned();
+        let paths = CuaPaths::for_os("macos", Some(tmp.path()), |k| match k {
+            "HOME" => Some(runtime.clone()),
+            _ => None,
+        });
+        assert!(paths.socket_path.starts_with(tmp.path()));
+        let cua = CuaManager::new(cua_host_options(paths));
+        let config_file = cua.paths().config_file.clone();
+
+        let report = apply_cua_setup(
+            &CuaSetup {
+                enabled: Some(true),
+                mode: Some(PermissionMode::Unrestricted),
+                install_driver: false,
+            },
+            &cua,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.len(), 2);
+        let saved = gliff_cua::CuaConfig::load(&config_file).unwrap();
+        assert!(saved.enabled);
+        assert_eq!(saved.permission_mode, PermissionMode::Unrestricted);
+        // The bundle id is applied at runtime, not written to the file.
+        assert_eq!(saved.host_bundle_id, None);
+        assert_eq!(
+            cua.config().unwrap().host_bundle_id.as_deref(),
+            Some(CUA_HOST_BUNDLE_ID)
+        );
+
+        apply_cua_setup(
+            &CuaSetup {
+                enabled: Some(false),
+                ..CuaSetup::default()
+            },
+            &cua,
+        )
+        .await
+        .unwrap();
+        let saved = gliff_cua::CuaConfig::load(&config_file).unwrap();
+        assert!(!saved.enabled);
+        assert_eq!(saved.permission_mode, PermissionMode::Unrestricted);
+    }
 }

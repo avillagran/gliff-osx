@@ -7,7 +7,11 @@ set -euo pipefail
 # signing secrets are stored in GitHub.
 #
 # Usage:
-#   ./scripts/sign-macos-release.sh [--app /Applications/Gliff.app] [--tag v0.4.3-full] [--repo avillagran/gliff] [--no-upload]
+#   ./scripts/sign-macos-release.sh [--app /Applications/Gliff.app] [--bundle-server ./gliff-osx]
+#       [--bundle-cua ./cua-driver] [--tag v0.4.3-full] [--repo avillagran/gliff] [--no-upload]
+#
+#   --bundle-cua PATH  copy a (verified) cua-driver into Gliff.app/Contents/MacOS/cua-driver;
+#                      gliff-osx finds it next to its own binary and signs it with the bundle.
 #
 # Optional environment variables:
 #   DEVELOPER_ID     Codesign identity hash or name (auto-detected if omitted)
@@ -19,6 +23,7 @@ fail() { printf 'sign-macos-release: %s\n' "$*" >&2; exit 1; }
 
 app_src="/Applications/Gliff.app"
 server_bin=""
+cua_bin=""
 tag="v0.4.3-full"
 repo="avillagran/gliff"
 upload=true
@@ -27,6 +32,7 @@ while (($# > 0)); do
     case "$1" in
         --app) app_src="${2:?missing --app value}"; shift 2 ;;
         --bundle-server) server_bin="${2:?missing --bundle-server value}"; shift 2 ;;
+        --bundle-cua) cua_bin="${2:?missing --bundle-cua value}"; shift 2 ;;
         --tag) tag="${2:?missing --tag value}"; shift 2 ;;
         --repo) repo="${2:?missing --repo value}"; shift 2 ;;
         --no-upload) upload=false; shift ;;
@@ -53,6 +59,10 @@ if [[ -n "$server_bin" ]]; then
     [[ -f "$server_bin" ]] || fail "server binary not found: $server_bin"
     install -m 755 "$server_bin" "$app/Contents/MacOS/gliff-osx"
 fi
+if [[ -n "$cua_bin" ]]; then
+    [[ -f "$cua_bin" ]] || fail "cua-driver binary not found: $cua_bin"
+    install -m 755 "$cua_bin" "$app/Contents/MacOS/cua-driver"
+fi
 xattr -cr "$app" 2>/dev/null || true
 
 sign_one() {
@@ -77,6 +87,11 @@ fi
 if [[ -f "$app/Contents/MacOS/gliff-osx" ]]; then
     printf 'Signing gliff-osx...\n'
     sign_one "$app/Contents/MacOS/gliff-osx"
+fi
+
+if [[ -f "$app/Contents/MacOS/cua-driver" ]]; then
+    printf 'Signing cua-driver...\n'
+    sign_one "$app/Contents/MacOS/cua-driver"
 fi
 
 printf 'Signing Gliff.app bundle...\n'

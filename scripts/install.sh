@@ -9,27 +9,71 @@ set -euo pipefail
 #   curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install.sh | bash -s -- --server-only
 #   curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install.sh | bash -s -- --full
+#   curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install.sh | bash -s -- --with-cua --allow-cua
+#
+# CUA agent control (remote agents driving this Mac via `gliff mcp <host>`) starts enabled
+# by default in `standard` mode (toggle or stop anytime from the Gliff menu bar icon):
+#   --with-cua                    pre-install the checksum-verified `cua-driver` during setup
+#   --disable-cua                 turn CUA agent control off during setup (opt-out)
+#   --allow-cua                   explicitly re-enable CUA agent control in cua.json
+#   --cua-permission-mode MODE    `standard` (default) or `unrestricted`
+# Environment equivalents: GLIFF_WITH_CUA=1, GLIFF_DISABLE_CUA=1, GLIFF_ALLOW_CUA=1, GLIFF_CUA_PERMISSION_MODE=MODE.
 
 fail() { printf 'gliff-osx install: %s\n' "$*" >&2; exit 1; }
 
 [[ $(uname -s) == Darwin ]] || fail 'run this installer on macOS'
 
+is_true() { [[ "${1:-}" =~ ^(1|true|yes|on)$ ]]; }
+
 server_only=false
 full_client=${GLIFF_FULL_CLIENT:-false}
+with_cua=${GLIFF_WITH_CUA:-false}
+allow_cua=${GLIFF_ALLOW_CUA:-false}
+disable_cua=${GLIFF_DISABLE_CUA:-false}
+cua_mode=${GLIFF_CUA_PERMISSION_MODE:-}
 install_args=(--install)
 
 while (($# > 0)); do
     case "$1" in
         --server-only) server_only=true ;;
         --full|--full-client) full_client=true ;;
+        --with-cua|--install-cua) with_cua=true ;;
+        --allow-cua) allow_cua=true ;;
+        --disable-cua|--no-cua) disable_cua=true ;;
+        --cua-permission-mode)
+            (($# > 1)) || fail '--cua-permission-mode needs a value (standard or unrestricted)'
+            cua_mode=$2
+            shift
+            ;;
+        --cua-permission-mode=*) cua_mode=${1#*=} ;;
         *) install_args+=("$1") ;;
     esac
     shift
 done
 
+case "$cua_mode" in
+    ''|standard|unrestricted) ;;
+    *) fail "unknown CUA permission mode: $cua_mode (expected standard or unrestricted)" ;;
+esac
+if is_true "$allow_cua" && is_true "$disable_cua"; then
+    fail 'cannot combine --allow-cua and --disable-cua'
+fi
+if is_true "$with_cua"; then
+    install_args+=(--install-cua)
+fi
+if is_true "$allow_cua"; then
+    install_args+=(--allow-cua)
+fi
+if is_true "$disable_cua"; then
+    install_args+=(--disable-cua)
+fi
+if [[ -n "$cua_mode" ]]; then
+    install_args+=(--cua-permission-mode "$cua_mode")
+fi
+
 if [[ "$server_only" != true ]]; then
     install_args+=(--install-client)
-    if [[ "$full_client" == true || "$full_client" == 1 ]]; then
+    if is_true "$full_client"; then
         install_args+=(--full-client)
     fi
     # Ensure brand-new macOS users have an SSH keypair so connecting to
@@ -81,4 +125,10 @@ if [[ "$server_only" != true && -d /Applications/Gliff.app ]]; then
         tccutil reset Accessibility com.omacom.gliff 2>/dev/null || true
         printf 'Note: Gliff.app was upgraded (ad-hoc signature changed). Re-enable Gliff once in System Settings -> Privacy & Security -> Accessibility.\n'
     fi
+fi
+
+if is_true "$disable_cua"; then
+    printf 'CUA agent control is disabled. Re-enable it anytime from the Gliff menu bar icon (or with `gliff-osx --allow-cua`).\n'
+elif is_true "$with_cua" || is_true "$allow_cua"; then
+    printf 'CUA agent control is enabled. Connect an agent with `gliff mcp <this-mac>`; disable or stop it anytime from the Gliff menu bar icon.\n'
 fi

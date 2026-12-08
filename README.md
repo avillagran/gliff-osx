@@ -137,8 +137,36 @@ gliff all@mac              # or: gliff --output all mac
 
 ```bash
 ssh mac displays   # List attached macOS displays, Retina resolutions, points, and origins
-ssh mac status     # Show version, PID, Screen Recording & Accessibility TCC status, and displays
+ssh mac status     # Show version, PID, Screen Recording & Accessibility TCC status, CUA state, and displays
 ```
+
+## CUA Agent Control
+
+gliff-osx can let a remote AI agent operate this Mac through the [trycua](https://github.com/trycua/cua) computer-use driver (`cua-driver`), bridged as an MCP server over the same SSH connection. It starts **enabled by default** in `standard` mode for already-authorized SSH keys; you can disable or stop it at any time from the menu bar icon (or pass `--disable-cua` during install).
+
+Install with the verified driver pre-installed in one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install-full.sh | bash -s -- --with-cua
+```
+
+`--with-cua` downloads and checksum-verifies `cua-driver` into `~/Library/Application Support/gliff-osx/bin` (otherwise you can also install it later from the Gliff client UI or `gliff mcp --install mac`). Pass `--disable-cua` to install with CUA turned off, or `--cua-permission-mode unrestricted` to skip driver approvals (only for agents you fully trust). The same switches work through `GLIFF_WITH_CUA=1`, `GLIFF_DISABLE_CUA=1`, `GLIFF_ALLOW_CUA=1`, and `GLIFF_CUA_PERMISSION_MODE`.
+
+From the **menu bar icon**:
+- **Allow CUA Agent Control**: turn agent control on or off. Turning it off stops the driver and cuts every agent at once.
+- **CUA Mode: Unrestricted**: switch between `standard` and `unrestricted` (asks for confirmation first).
+- **Install CUA Driver**: shown while the driver is missing.
+- **Stop CUA Agents (N active)**: the kill switch. Connected agents also appear under *Connected clients* as `CUA (MCP)`.
+
+Then point an MCP client at the Mac from Linux:
+
+```bash
+gliff mcp mac
+```
+
+Any MCP client that launches a command can use the raw exec form instead: `ssh mac cua-mcp` (also `cua-status`, `cua-install`, `cua-stop`).
+
+The driver reuses the Accessibility and Screen Recording grants of `/Applications/Gliff.app`. Settings live in `~/Library/Application Support/gliff-osx/cua.json`, and a running server picks up changes immediately, so `gliff-osx --allow-cua`, `--disable-cua`, or `--cua-permission-mode` work on an installed Mac without a restart. `gliff-osx --install-cua` (re)installs the driver.
 
 ## If something does not work
 
@@ -169,6 +197,10 @@ ssh mac status     # Show version, PID, Screen Recording & Accessibility TCC sta
 | `--video <gpu\|cpu>` | Force `gpu` (Metal + VideoToolbox with CPU fallback) or `cpu` (OpenH264). |
 | `--bitrate <bps>` | Override maximum target bitrate in bits per second. |
 | `--stdio` | Serve one session over stdin/stdout (for external macOS Remote Login / `sshd`). |
+| `--allow-cua` | Enable CUA agent control (persisted in `cua.json`; combine with `--install` or run on its own). |
+| `--disable-cua` | Disable CUA agent control and stop the driver and every agent session. |
+| `--cua-permission-mode <mode>` | Persist the CUA permission mode: `standard` (default) or `unrestricted`. |
+| `--install-cua` | Download and checksum-verify `cua-driver` without enabling CUA (can be combined with `--install`). |
 
 ## Build from source
 
@@ -178,6 +210,8 @@ Requires macOS 12.3+, Xcode Command Line Tools (`xcode-select --install`), and R
 cargo build --release --locked
 ```
 
+The shared CUA crate is currently a path dependency, so check out [omacom/gliff](https://github.com/omacom/gliff) next to this repository (`../gliff`) until it is consumed from git.
+
 ### Local Developer ID signing (maintainers, no repo secrets)
 
 To sign and upload the unified `Gliff.app` bundle locally using your macOS Keychain `Developer ID Application` certificate:
@@ -185,6 +219,8 @@ To sign and upload the unified `Gliff.app` bundle locally using your macOS Keych
 ```bash
 ./scripts/sign-macos-release.sh --bundle-server target/release/gliff-osx
 ```
+
+Add `--bundle-cua path/to/cua-driver` to ship a verified driver inside `Gliff.app/Contents/MacOS/cua-driver`; it is signed with the same identity before the app bundle, and gliff-osx finds it next to its own binary.
 
 See [docs/architecture.md](docs/architecture.md) for the video pipeline, Metal compute shader, shared capture hub, and security model.
 

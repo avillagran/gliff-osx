@@ -18,6 +18,9 @@ undocumented_unsafe_blocks = "warn"
 gliff-proto = { git = "https://github.com/omacom/gliff", tag = "v0.4.1" }
 gliff-transport = { git = "https://github.com/omacom/gliff", tag = "v0.4.1" }
 gliff-sw = { git = "https://github.com/omacom/gliff", tag = "v0.4.1" }
+# Shared cua-driver (computer-use agent) integration.
+# Switch to git = "https://github.com/omacom/gliff" once the upstream CUA PR merges (or avillagran/gliff feat/cua-mcp)
+gliff-cua = { path = "../gliff/crates/gliff-cua" }
 
 anyhow = "1"
 tracing = "0.1"
@@ -30,6 +33,10 @@ dirs = "6"
 # Embedded SSH server (pure Rust + ring, no macOS Remote Login / sshd required)
 russh = { version = "0.63", default-features = false, features = ["ring", "rsa"] }
 rand = "0.10"
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"

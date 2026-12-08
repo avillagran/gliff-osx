@@ -11,6 +11,10 @@ set -euo pipefail
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install-full.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/install-full.sh | bash -s -- --with-cua --allow-cua
+#
+# Every argument (including the CUA options --with-cua, --allow-cua and
+# --cua-permission-mode MODE) is passed through to install.sh.
 
 SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)
 if (($# > 0)); then

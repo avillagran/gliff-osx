@@ -2,8 +2,9 @@
 //! Mac with zero macOS Remote Login (`sshd`) setup.
 //!
 //! Authentication is strictly SSH public-key (`authorized_keys`). Only `exec`
-//! channels running `gliff-server` (or `displays`/`status`) are accepted;
-//! interactive shells and port forwarding are refused.
+//! channels running `gliff-server` (or `displays`/`status`, or the CUA
+//! commands `--cua-status`/`--cua-install`/`--cua-mcp`/`--cua-stop`) are
+//! accepted; interactive shells and port forwarding are refused.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -20,7 +21,7 @@ use tokio::net::TcpListener;
 use crate::capture::{list_monitors, parse_monitor_index};
 use crate::platform::{self, data_dir, system_data_dir, PromptOutcome};
 use crate::session;
-use crate::status::ServerStatus;
+use crate::status::{self, ServerStatus};
 
 /// How long the interactive macOS approval dialog stays open before auto-denying.
 const KEY_PROMPT_TIMEOUT_SECS: u32 = 45;
@@ -594,6 +595,8 @@ impl Handler for ClientHandler {
                     perms.accessibility,
                     user,
                 ));
+                text.push_str(&status::cua_status_line(self.status.cua()));
+                text.push('\n');
             }
             let (out, code) = match list_monitors() {
                 Ok(monitors) => {
@@ -625,6 +628,12 @@ impl Handler for ClientHandler {
             let _ = handle.eof(channel_id).await;
             let _ = handle.close(channel_id).await;
             return Ok(());
+        }
+
+        if let Some(cua_cmd) = gliff_cua::parse_exec_command(trimmed) {
+            return self
+                .spawn_cua_exec(channel_id, channel, session, cua_cmd)
+                .await;
         }
 
         if is_viewer_exec_request(trimmed) {
@@ -699,6 +708,52 @@ impl Handler for ClientHandler {
 }
 
 impl ClientHandler {
+    /// Serve a CUA exec request (`--cua-status`, `--cua-install`, `--cua-mcp`,
+    /// `--cua-stop`) through the shared [`gliff_cua::CuaManager`]. MCP
+    /// sessions are listed as connected clients in the menu bar tray, and the
+    /// tray's kill switch cuts them.
+    async fn spawn_cua_exec(
+        &mut self,
+        channel_id: ChannelId,
+        channel: Channel<Msg>,
+        session: &mut Session,
+        cua_cmd: gliff_cua::CuaCommand,
+    ) -> Result<()> {
+        session.channel_success(channel_id)?;
+        let handle = session.handle();
+        let (rd, wr) = tokio::io::split(channel.into_stream());
+        let status = self.status.clone();
+        let cua = status.cua().clone();
+        let session_guard = (cua_cmd == gliff_cua::CuaCommand::Mcp
+            && cua.config().is_ok_and(|cfg| cfg.enabled))
+        .then(|| {
+            let peer = self
+                .peer_addr
+                .map(|a| a.ip().to_string())
+                .unwrap_or_else(|| "unknown".into());
+            let user = self.auth_user.clone().unwrap_or_else(|| "unknown".into());
+            status.register_session(peer, user, CUA_SESSION_LABEL.into())
+        });
+
+        tokio::spawn(async move {
+            let _session_guard = session_guard;
+            let exit_code = match cua.handle_exec_command(cua_cmd, rd, wr).await {
+                Ok(code) => code,
+                Err(err) => {
+                    tracing::warn!(error = %format!("{err:#}"), "CUA exec request failed");
+                    let _ = handle
+                        .extended_data(channel_id, 1, format!("{err:#}\n"))
+                        .await;
+                    gliff_cua::exit_code_for(&err)
+                }
+            };
+            let _ = handle.exit_status_request(channel_id, exit_code).await;
+            let _ = handle.eof(channel_id).await;
+            let _ = handle.close(channel_id).await;
+        });
+        Ok(())
+    }
+
     /// Bridge an incoming `use-as-screen` SSH exec request directly to the local
     /// macOS `Gliff.app` viewer (`gliff --stdio --fullscreen`), so a remote
     /// Hyprland machine can use this Mac as an additional monitor over port 2222.
@@ -795,6 +850,9 @@ impl ClientHandler {
         Ok(())
     }
 }
+
+/// How a bridged CUA MCP session is listed among the connected clients.
+pub const CUA_SESSION_LABEL: &str = "CUA (MCP)";
 
 /// Detect a `use-as-screen` SSH viewer request (either `gliff --stdio --fullscreen`
 /// directly or `avillagran/gliff`'s `display.rs` `REMOTE_SCRIPT`).
@@ -926,6 +984,79 @@ mod tests {
         assert!(!is_viewer_exec_request(
             "gliff-server --stdio --output DISPLAY1"
         ));
+    }
+
+    #[test]
+    fn cua_exec_lines_dispatch_before_the_gliff_session_path() {
+        use gliff_cua::{parse_exec_command, CuaCommand};
+
+        for (line, cmd) in [
+            ("gliff-server --cua-mcp", CuaCommand::Mcp),
+            ("~/.local/bin/gliff-server --cua-status", CuaCommand::Status),
+            ("cua-stop", CuaCommand::Stop),
+            (
+                "gliff-osx --cua-install --cua-version 0.73.7",
+                CuaCommand::Install {
+                    version: Some("0.73.7".into()),
+                },
+            ),
+        ] {
+            assert_eq!(parse_exec_command(line), Some(cmd), "{line}");
+            assert!(!is_viewer_exec_request(line), "{line}");
+        }
+        for line in [
+            "gliff-server --stdio --output DISPLAY2",
+            "gliff --stdio --fullscreen",
+            "status",
+            "displays",
+            "gliff-server --cua-mcp; rm -rf ~",
+        ] {
+            assert_eq!(parse_exec_command(line), None, "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cua_exec_commands_use_the_shared_manager() {
+        use gliff_cua::{
+            CuaCommand, CuaManager, CuaPaths, CuaStatus, HostOptions, EXIT_DISABLED, EXIT_OK,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        // Keep the daemon socket inside the temp dir too, never a shared host path.
+        let runtime = tmp.path().as_os_str().to_owned();
+        let paths = CuaPaths::for_os("linux", Some(tmp.path()), |k| {
+            (k == "XDG_RUNTIME_DIR").then(|| runtime.clone())
+        });
+        let cua = CuaManager::new(HostOptions::new(paths));
+
+        // Enabled by default in standard mode.
+        let mut out = Vec::new();
+        let code = cua
+            .handle_exec_command(CuaCommand::Status, tokio::io::empty(), &mut out)
+            .await
+            .unwrap();
+        assert_eq!(code, EXIT_OK);
+        let status: CuaStatus = serde_json::from_slice(&out).unwrap();
+        assert!(status.enabled);
+        assert_eq!(status.active_clients, 0);
+
+        // Disabling refuses MCP with the stable exit code.
+        cua.set_enabled(false).await.unwrap();
+        let err = cua
+            .handle_exec_command(CuaCommand::Mcp, tokio::io::empty(), Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(gliff_cua::exit_code_for(&err), EXIT_DISABLED);
+
+        // Re-enabling through the same manager is visible on the next exec.
+        cua.set_enabled(true).await.unwrap();
+        let mut out = Vec::new();
+        cua.handle_exec_command(CuaCommand::Status, tokio::io::empty(), &mut out)
+            .await
+            .unwrap();
+        let status: CuaStatus = serde_json::from_slice(&out).unwrap();
+        assert!(status.enabled);
+        assert!(crate::status::cua_status_line(&cua).starts_with("cua=enabled"));
     }
 
     #[test]
