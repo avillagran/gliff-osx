@@ -2,9 +2,16 @@
 
 [![CI](https://github.com/avillagran/gliff-osx/actions/workflows/ci.yml/badge.svg)](https://github.com/avillagran/gliff-osx/actions/workflows/ci.yml)
 
-`gliff-osx` is a native macOS server for **[Gliff](https://github.com/omacom/gliff)** — the remote desktop for Hyprland. It lets an unmodified Linux `gliff` client connect directly to any Apple Silicon or Intel Mac (macOS 12.3+) over SSH: no macOS Remote Login (`sshd`) setup, no accounts, and no relay.
+`gliff-osx` is a native macOS server and unified signed app bundle for **[Gliff](https://github.com/omacom/gliff)** — the remote desktop for Hyprland. One mouse across Mac and Linux, and sharp **4:4:4 Metal + VideoToolbox** screen streaming back to Linux over SSH: no macOS Remote Login (`sshd`) setup, no accounts, and no relay.
 
-Text stays sharp. Just like Gliff on Linux, `gliff-osx` sends full-resolution colour (**4:4:4 / AVC444**) through a zero-copy **ScreenCaptureKit → Metal compute shader → dual VideoToolbox hardware H.264** pipeline (Apple Media Engine / Intel QuickSync), and falls back automatically to the CPU (`gliff-sw` / OpenH264) when hardware encoding is unavailable.
+<p align="center">
+  <a href="https://github.com/avillagran/gliff-osx/releases/download/v0.0.4/gliff-osx-demo.mp4">
+    <img src="docs/media/demo.gif" alt="Gliff for macOS animated demo: edge control, Low-Latency Wi-Fi AWDL fix, 4:4:4 Metal streaming, and single signed Gliff.app" width="880" />
+  </a>
+</p>
+<p align="center">
+  <sub>Animated preview · <a href="https://github.com/avillagran/gliff-osx/releases/download/v0.0.4/gliff-osx-demo.mp4">Watch full 1080p demo with audio (MP4)</a></sub>
+</p>
 
 ## What you get
 
@@ -15,6 +22,39 @@ Text stays sharp. Just like Gliff on Linux, `gliff-osx` sends full-resolution co
 - **Native macOS edge-control, system shortcut capture & Low-Latency Wi-Fi:** Works with [`avillagran/gliff`](https://github.com/avillagran/gliff)'s full-fork patches: drive another machine's keyboard & mouse across your Mac's screen edges (`CGEventTap` with App Nap disabled, pointer motion coalescing, and minimal cursor warps — works even unfocused or minimized to the menu bar tray with **Show Window** / **New Window**), capture `Cmd+Space` (`Super+Space`) & system shortcuts inside the viewer window, toggle **Low-Latency Wi-Fi (Pause AWDL)** from the header bar / Settings / tray to eliminate macOS's periodic 60–90 ms AirDrop Wi-Fi spikes while Gliff is open (restores automatically on quit), accept `--control <side>` as a receiver, and relay `use-as-screen` (`gliff --stdio --fullscreen`) over port `2222`.
 - **Multi-monitor, Retina scaling, combined desktop, and simultaneous clients:** Open individual displays (`mac`, `2@mac`, `display2@mac`), composite every monitor (even mixed Retina + 1× DPI) into one continuous virtual desktop (`all@mac`), or connect multiple Linux machines at once through a shared per-display `ScreenCaptureKit` hub.
 - **Native input, hardware cursor, and bidirectional clipboard:** Linux evdev → macOS `CGKeyCode` (`Command`/`Option`/`Control` flags, drag events, multi-click streaks, smooth/discrete scroll), `NSCursor` hardware shapes, and `NSPasteboard` sync (UTF-8 text, PNG/TIFF images, and files).
+
+## Screenshots & Benchmarks
+
+### Unified `/Applications/Gliff.app` on macOS
+
+Live capture of `Gliff.app` on macOS driving a Linux/Hyprland desktop across the left screen edge, with **Low-Latency Wi-Fi** (green Wi-Fi icon), **Hide to Menu Bar**, **Edge Settings**, and **Edge Control** active in one header bar:
+
+<p align="center">
+  <img src="docs/media/gliff-macos-window.png" alt="Gliff.app running natively on macOS with Low-Latency Wi-Fi, Hide to Bar, Settings, and Edge Control active" width="860" />
+</p>
+
+### Low-Latency Wi-Fi (Pause AWDL) — Measured on MacBook Pro
+
+On macOS Wi-Fi (especially Starlink routers or DFS 5 GHz channels), Apple's `awdl0` interface (AirDrop / Handoff / Continuity) switches the Wi-Fi radio off-channel roughly every **491 ms** for **60–90 ms**, causing noticeable periodic mouse stutters. Flipping Gliff's opt-in **Low-Latency Wi-Fi** toggle pauses `awdl0` while Gliff is open and automatically restores AirDrop/Handoff on toggle-off or quit.
+
+Measured on **MacBook Pro (Apple Silicon, 5 GHz 802.11ax, 1200 Mbps, 0% packet loss, 60 packets at 50 ms interval)**:
+
+<p align="center">
+  <img src="docs/media/awdl-latency.jpg" alt="Measured MacBook Pro Wi-Fi latency: 90.9 ms peak spikes with awdl0 active vs 2.98 ms flat with Low-Latency Wi-Fi ON" width="860" />
+</p>
+
+| Metric | Default macOS (`awdl0` active) | Gliff Low-Latency Wi-Fi ON | Improvement |
+| --- | ---: | ---: | --- |
+| **Average RTT** | 11.6 ms | **2.98 ms** | **~3.9× lower latency** |
+| **Peak Spike** | 90.9 ms | **3.5 ms** *(steady)* | **Eliminates ~90 ms freezes** |
+| **Jitter (stddev)** | 20.6 ms | **1.45 ms** | **~14× smoother** |
+| **Off-channel spikes / 5 s** | ~11 spikes (every 491 ms) | **0 spikes** | Auto-restores AirDrop on quit |
+
+### 4:4:4 Metal + VideoToolbox Pipeline & Single Signed App
+
+<p align="center">
+  <img src="docs/media/architecture-app.jpg" alt="Gliff macOS 4:4:4 Metal + VideoToolbox pipeline and unified Developer-ID-signed /Applications/Gliff.app bundle" width="860" />
+</p>
 
 ## Install
 
