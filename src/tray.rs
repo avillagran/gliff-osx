@@ -41,8 +41,8 @@ pub(crate) struct CuaMenuState {
     pub installed: bool,
     pub installing: bool,
     pub active_clients: usize,
-    /// The daemon socket exists (a cheap stand-in for "running" that is safe
-    /// to check on the AppKit main thread).
+    /// This process's daemon endpoint exists (a cheap stand-in for "running"
+    /// that is safe to check on the AppKit main thread).
     pub daemon_socket: bool,
 }
 
@@ -59,12 +59,13 @@ impl CuaMenuState {
             installed,
             installing,
             active_clients: cua.active_clients(),
-            daemon_socket: cua.paths().socket_path.exists(),
+            daemon_socket: cua.endpoint().exists(),
         }
     }
 
     /// The CUA section: the opt-in toggle, the permission mode, the driver
-    /// install, and the kill switch when anything is running.
+    /// install, and the kill switch when anything is running. The kill
+    /// switch stays available even when `cua.json` cannot be read.
     pub fn items(&self) -> Vec<CuaMenuItem> {
         let item =
             |title: String, action: Option<CuaAction>, enabled: bool, checked: bool| CuaMenuItem {
@@ -73,9 +74,21 @@ impl CuaMenuState {
                 enabled,
                 checked,
             };
+        let stop_item = (self.active_clients > 0 || self.daemon_socket).then(|| {
+            item(
+                format!("Stop CUA Agents ({} active)", self.active_clients),
+                Some(CuaAction::Stop),
+                true,
+                false,
+            )
+        });
         let cfg = match &self.config {
             Ok(cfg) => cfg,
-            Err(err) => return vec![item(format!("CUA: {err}"), None, false, false)],
+            Err(err) => {
+                let mut items = vec![item(format!("CUA: {err}"), None, false, false)];
+                items.extend(stop_item);
+                return items;
+            }
         };
         let mut items = vec![
             item(
@@ -103,19 +116,13 @@ impl CuaMenuState {
                 )
             });
         }
-        if self.active_clients > 0 || self.daemon_socket {
-            items.push(item(
-                format!("Stop CUA Agents ({} active)", self.active_clients),
-                Some(CuaAction::Stop),
-                true,
-                false,
-            ));
-        }
+        items.extend(stop_item);
         items
     }
 }
 
-/// The permission mode a click on "CUA Mode: Unrestricted" switches to.
+/// The permission mode a click on "CUA Mode: Full Control (Unrestricted)"
+/// switches to.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn toggled_mode(mode: PermissionMode) -> PermissionMode {
     match mode {
@@ -129,6 +136,7 @@ mod mac {
     use std::ffi::{c_void, CString};
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
     use super::{toggled_mode, CuaAction, CuaMenuState};
     use crate::macos_ffi;
@@ -154,6 +162,8 @@ mod mac {
 
     /// How long the "switch to Unrestricted" confirmation stays open.
     const CUA_CONFIRM_TIMEOUT_SECS: u32 = 60;
+    /// How long Quit and Restart wait for the CUA agents to stop.
+    const CUA_EXIT_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
     static TRAY_ACTIVE: AtomicBool = AtomicBool::new(false);
     static CLIENT_INSTALLING: AtomicBool = AtomicBool::new(false);
@@ -180,23 +190,22 @@ mod mac {
         }
     }
 
-    /// Run a CUA job off the AppKit main thread on a private runtime, then
-    /// refresh the menu bar badge.
+    /// Run a CUA job off the AppKit main thread, then refresh the menu bar
+    /// badge. `job` itself runs on a helper thread (so it may block, e.g. on
+    /// a confirmation dialog); the future it returns runs on the SSH server's
+    /// runtime, so a daemon it starts keeps its log forwarder.
     fn run_cua_in_background<F, Fut>(status: &ServerStatus, name: &str, job: F)
     where
         F: FnOnce(CuaManager) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = ()>,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
     {
         let status = status.clone();
         let spawned = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => rt.block_on(job(status.cua().clone())),
-                    Err(e) => tracing::error!(error = %e, "failed to create CUA tray runtime"),
+                let fut = job(status.cua().clone());
+                if status.block_on_server(fut, None).is_none() {
+                    tracing::error!("CUA menu action did not complete");
                 }
                 refresh_badge(&status);
             });
@@ -227,23 +236,29 @@ mod mac {
                     return;
                 };
                 let mode = toggled_mode(cfg.permission_mode);
-                run_cua_in_background(status, "gliff-cua-mode", move |cua| async move {
-                    if mode == PermissionMode::Unrestricted {
-                        let outcome = platform::prompt_yes_no(
+                run_cua_in_background(status, "gliff-cua-mode", move |cua| {
+                    // The confirmation blocks, so it runs on the helper
+                    // thread, never on the server runtime.
+                    let approved = mode != PermissionMode::Unrestricted
+                        || platform::prompt_yes_no(
                             "Gliff — Unrestricted CUA Mode",
                             "Unrestricted mode lets remote agents act on this Mac without any \
                              cua-driver approval prompts, including risky actions. Only enable \
                              it for agents you fully trust.\n\nSwitch CUA to Unrestricted mode?",
                             CUA_CONFIRM_TIMEOUT_SECS,
-                        );
-                        if outcome != platform::PromptOutcome::Approved {
+                        ) == platform::PromptOutcome::Approved;
+                    async move {
+                        if !approved {
                             return;
                         }
-                    }
-                    match cua.set_permission_mode(mode).await {
-                        Ok(_) => tracing::info!(%mode, "CUA permission mode changed from menu bar"),
-                        Err(e) => {
-                            tracing::error!(error = %format!("{e:#}"), "failed to change CUA mode")
+                        match cua.set_permission_mode(mode).await {
+                            Ok(_) => {
+                                tracing::info!(%mode, "CUA permission mode changed from menu bar")
+                            }
+                            Err(e) => tracing::error!(
+                                error = %format!("{e:#}"),
+                                "failed to change CUA mode"
+                            ),
                         }
                     }
                 });
@@ -280,6 +295,20 @@ mod mac {
                 });
             }
             _ => {}
+        }
+    }
+
+    /// Cut every CUA session and stop the driver daemon before the process
+    /// exits, waiting at most [`CUA_EXIT_STOP_TIMEOUT`].
+    fn stop_cua_for_exit(status: &ServerStatus) {
+        let cua = status.cua().clone();
+        match status.block_on_server(async move { cua.stop().await }, Some(CUA_EXIT_STOP_TIMEOUT)) {
+            Some(res) => tracing::info!(
+                disconnected = res.disconnected_clients,
+                stopped_daemon = res.stopped_daemon,
+                "CUA agents stopped before exit"
+            ),
+            None => tracing::warn!("CUA agents did not stop in time; exiting anyway"),
         }
     }
 
@@ -589,6 +618,7 @@ mod mac {
             }
             ACTION_RESTART_SERVER => {
                 tracing::info!("restarting gliff-osx from menu bar");
+                stop_cua_for_exit(&ctx.status);
                 if !service::kickstart_launch_agent() {
                     // Fallback when launched outside launchd: spawn a fresh copy and quit.
                     if let Ok(exe) = std::env::current_exe() {
@@ -600,6 +630,7 @@ mod mac {
             }
             ACTION_QUIT => {
                 tracing::info!("quitting gliff-osx from menu bar");
+                stop_cua_for_exit(&ctx.status);
                 stop();
             }
             ACTION_CUA_TOGGLE
@@ -754,6 +785,31 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "CUA: parsing cua.json");
         assert!(!items[0].enabled);
+    }
+
+    #[test]
+    fn cua_menu_keeps_the_kill_switch_when_the_config_is_unreadable() {
+        let mut st = CuaMenuState {
+            config: Err("parsing cua.json".into()),
+            installed: false,
+            installing: false,
+            active_clients: 1,
+            daemon_socket: false,
+        };
+        let items = st.items();
+        assert_eq!(
+            titles(&items),
+            ["CUA: parsing cua.json", "Stop CUA Agents (1 active)"]
+        );
+        assert_eq!(items[1].action, Some(CuaAction::Stop));
+        assert!(items[1].enabled);
+
+        st.active_clients = 0;
+        st.daemon_socket = true;
+        assert_eq!(
+            titles(&st.items()),
+            ["CUA: parsing cua.json", "Stop CUA Agents (0 active)"]
+        );
     }
 
     #[test]

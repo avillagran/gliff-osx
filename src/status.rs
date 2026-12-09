@@ -1,11 +1,12 @@
 //! Shared live server status used by the SSH server, the macOS menu bar tray,
 //! and the `ssh <mac> status` diagnostic command.
 
+use std::future::Future;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use gliff_cua::{CuaConfig, CuaManager};
 
@@ -47,6 +48,8 @@ struct Inner {
     data_dir: PathBuf,
     log_path: Option<PathBuf>,
     cua: CuaManager,
+    /// The SSH server's Tokio runtime, registered when the server starts.
+    runtime: OnceLock<tokio::runtime::Handle>,
 }
 
 /// Thread-safe handle to the live `gliff-osx` server state.
@@ -71,6 +74,7 @@ impl ServerStatus {
                 data_dir,
                 log_path,
                 cua,
+                runtime: OnceLock::new(),
             }),
         }
     }
@@ -152,6 +156,56 @@ impl ServerStatus {
     /// tray toggle or kill switch acts on the very sessions SSH is bridging.
     pub fn cua(&self) -> &CuaManager {
         &self.inner.cua
+    }
+
+    /// Register the SSH server's runtime, so work started outside it (the
+    /// menu bar tray) runs there. Only the first registration counts.
+    pub fn set_runtime(&self, handle: tokio::runtime::Handle) {
+        let _ = self.inner.runtime.set(handle);
+    }
+
+    /// Run `fut` on the SSH server's runtime and block the calling thread
+    /// until it finishes, at most `limit` when given. Tasks it spawns (the
+    /// CUA daemon's log forwarder) live on with the server instead of dying
+    /// with a throwaway runtime. Before a server registered its runtime, a
+    /// short-lived one is used. Returns `None` when `fut` did not finish.
+    ///
+    /// Must not be called from inside an async context.
+    #[allow(dead_code)]
+    pub fn block_on_server<F, T>(&self, fut: F, limit: Option<Duration>) -> Option<T>
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let bounded = async move {
+            match limit {
+                Some(limit) => tokio::time::timeout(limit, fut).await.ok(),
+                None => Some(fut.await),
+            }
+        };
+        let Some(handle) = self.inner.runtime.get() else {
+            return match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(bounded),
+                Err(e) => {
+                    tracing::error!(error = %e, "failed to create a fallback runtime");
+                    None
+                }
+            };
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        handle.spawn(async move {
+            let _ = tx.send(bounded.await);
+        });
+        // A little slack past `limit`, so a stalled server runtime cannot
+        // hang the caller.
+        let done = match limit {
+            Some(limit) => rx.recv_timeout(limit + Duration::from_millis(500)).ok(),
+            None => rx.recv().ok(),
+        };
+        done.flatten()
     }
 
     #[allow(dead_code)]
@@ -355,5 +409,63 @@ mod tests {
         assert!(cfg.contains("Host mac\n"));
         assert!(cfg.contains("Port 2233\n"));
         assert!(cfg.contains("User "));
+    }
+
+    fn test_status(dir: &Path) -> ServerStatus {
+        ServerStatus::new(
+            "0.0.0.0:2222".into(),
+            dir.to_path_buf(),
+            None,
+            test_cua(dir),
+        )
+    }
+
+    #[test]
+    fn block_on_server_falls_back_to_a_private_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let st = test_status(tmp.path());
+        assert_eq!(st.block_on_server(async { 7 }, None), Some(7));
+        assert_eq!(
+            st.block_on_server(
+                async { tokio::time::sleep(Duration::from_secs(5)).await },
+                Some(Duration::from_millis(20))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn block_on_server_runs_on_the_registered_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let st = test_status(tmp.path());
+        let (handle_tx, handle_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = std::thread::Builder::new()
+            .name("test-server-rt".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                handle_tx.send(rt.handle().clone()).unwrap();
+                rt.block_on(async {
+                    let _ = stop_rx.await;
+                });
+            })
+            .unwrap();
+        st.set_runtime(handle_rx.recv().unwrap());
+
+        let thread_name = st.block_on_server(
+            async {
+                // A task spawned here belongs to the server runtime.
+                tokio::spawn(async {}).await.unwrap();
+                std::thread::current().name().map(str::to_owned)
+            },
+            Some(Duration::from_secs(5)),
+        );
+        assert_eq!(thread_name.flatten().as_deref(), Some("test-server-rt"));
+
+        stop_tx.send(()).unwrap();
+        server.join().unwrap();
     }
 }

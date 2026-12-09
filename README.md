@@ -154,7 +154,7 @@ curl -fsSL https://raw.githubusercontent.com/avillagran/gliff-osx/main/scripts/i
 
 From the **menu bar icon**:
 - **Allow CUA Agent Control**: turn agent control on or off. Turning it off stops the driver and cuts every agent at once.
-- **CUA Mode: Unrestricted**: switch between `standard` and `unrestricted` (asks for confirmation first).
+- **CUA Mode: Full Control (Unrestricted)**: switch between `standard` and `unrestricted` (asks for confirmation first).
 - **Install CUA Driver**: shown while the driver is missing.
 - **Stop CUA Agents (N active)**: the kill switch. Connected agents also appear under *Connected clients* as `CUA (MCP)`.
 
@@ -210,7 +210,7 @@ Requires macOS 12.3+, Xcode Command Line Tools (`xcode-select --install`), and R
 cargo build --release --locked
 ```
 
-The shared CUA crate is currently a path dependency, so check out [omacom/gliff](https://github.com/omacom/gliff) next to this repository (`../gliff`) until it is consumed from git.
+The shared CUA crate (`gliff-cua`) is a git dependency on the gliff repository, pinned in `Cargo.lock`; Cargo fetches it on the first build, so no sibling checkout is needed. Run `cargo update -p gliff-cua` to pick up a newer revision.
 
 ### Local Developer ID signing (maintainers, no repo secrets)
 

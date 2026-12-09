@@ -139,8 +139,9 @@ struct Cli {
     full_chroma: bool,
 
     /// Allow remote agents to control this Mac through CUA (`cua-driver`
-    /// over `gliff mcp`). Persists `enabled = true` in `cua.json`; a running
-    /// server picks it up without a restart. Off by default.
+    /// over `gliff mcp`). CUA is enabled by default in standard mode; this
+    /// re-enables it after `--disable-cua` by persisting `enabled = true` in
+    /// `cua.json`. A running server picks it up without a restart.
     #[arg(long, conflicts_with = "disable_cua")]
     allow_cua: bool,
 
@@ -194,8 +195,8 @@ impl CuaSetup {
 }
 
 /// The CUA layout for gliff-osx: `cua.json` and the managed `bin/cua-driver`
-/// live in the data directory; the daemon socket stays in
-/// `~/Library/Caches/gliff/cua.sock`.
+/// live in the data directory; each server process's daemon listens on its
+/// own `p-<pid>.sock` under `~/Library/Caches/gliff/`.
 fn cua_paths(data_dir: &Path) -> CuaPaths {
     CuaPaths::default_for_host(Some(data_dir))
 }
@@ -211,6 +212,16 @@ fn build_cua_manager(data_dir: &Path) -> CuaManager {
     CuaManager::new(cua_host_options(cua_paths(data_dir)))
 }
 
+/// The manager a command-line CUA change uses. It runs no daemon of its own,
+/// so its kill switch must reach the installed server's daemon, which
+/// listens on that server's per-process endpoint.
+fn build_cua_setup_manager(data_dir: &Path) -> CuaManager {
+    CuaManager::new(HostOptions {
+        per_process_endpoint: true,
+        ..cua_host_options(cua_paths(data_dir))
+    })
+}
+
 /// Persist the requested CUA settings and install the driver if asked.
 /// Returns one human-readable line per change.
 async fn apply_cua_setup(setup: &CuaSetup, cua: &CuaManager) -> Result<Vec<String>> {
@@ -218,7 +229,16 @@ async fn apply_cua_setup(setup: &CuaSetup, cua: &CuaManager) -> Result<Vec<Strin
     let config_file = cua.paths().config_file.display().to_string();
     if let Some(mode) = setup.mode {
         cua.set_permission_mode(mode).await?;
+        // A running daemon keeps the mode it started with: stop it (and its
+        // sessions) so the next session starts one in the new mode.
+        let stopped = cua.stop().await;
         report.push(format!("CUA permission mode set to {mode} ({config_file})"));
+        if stopped.stopped_daemon || stopped.disconnected_clients > 0 {
+            report.push(format!(
+                "Stopped the running CUA daemon ({} session(s) disconnected)",
+                stopped.disconnected_clients
+            ));
+        }
     }
     if let Some(enabled) = setup.enabled {
         cua.set_enabled(enabled).await?;
@@ -240,7 +260,7 @@ async fn apply_cua_setup(setup: &CuaSetup, cua: &CuaManager) -> Result<Vec<Strin
 /// Run [`apply_cua_setup`] on a private runtime. With `--install`, a failed
 /// driver download is reported but does not fail the server install.
 fn run_cua_setup(setup: &CuaSetup, data_dir: &Path, with_install: bool) -> Result<()> {
-    let cua = build_cua_manager(data_dir);
+    let cua = build_cua_setup_manager(data_dir);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -624,6 +644,16 @@ mod tests {
             Some(CUA_HOST_BUNDLE_ID)
         );
         assert_eq!(cua.options().override_enabled, None);
+        assert!(!cua.options().per_process_endpoint);
+
+        // A command-line change must reach the installed server's daemon.
+        let setup = build_cua_setup_manager(tmp.path());
+        assert!(setup.options().per_process_endpoint);
+        assert_eq!(setup.paths().config_file, cua.paths().config_file);
+        assert_eq!(
+            setup.options().host_bundle_id.as_deref(),
+            Some(CUA_HOST_BUNDLE_ID)
+        );
     }
 
     #[tokio::test]

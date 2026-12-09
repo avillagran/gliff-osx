@@ -164,6 +164,8 @@ pub fn load_authorized_keys(paths: &[PathBuf]) -> Vec<PublicKey> {
 
 /// Run the embedded SSH server indefinitely, serving Gliff sessions over SSH `exec`.
 pub async fn run(opts: SshOptions, status: ServerStatus) -> Result<()> {
+    // Tray actions run on this runtime, so tasks they spawn outlive them.
+    status.set_runtime(tokio::runtime::Handle::current());
     let host_key = load_or_generate_host_key(&opts.host_key_path)?;
     let initial_keys = load_authorized_keys(&opts.authorized_keys_paths);
     if initial_keys.is_empty() {
@@ -636,6 +638,24 @@ impl Handler for ClientHandler {
                 .await;
         }
 
+        // A line that tries to be a CUA command but does not parse (extra
+        // arguments, shell metacharacters, a bad version) is refused here
+        // instead of falling through to a video session.
+        if is_malformed_cua_request(trimmed) {
+            session.channel_success(channel_id)?;
+            let handle = session.handle();
+            drop(channel);
+            tracing::warn!(cmd = %trimmed, "refusing malformed CUA exec request");
+            let msg = format!("gliff-osx: invalid CUA command: {trimmed}\n");
+            let _ = handle.extended_data(channel_id, 1, msg).await;
+            let _ = handle
+                .exit_status_request(channel_id, gliff_cua::EXIT_ERROR)
+                .await;
+            let _ = handle.eof(channel_id).await;
+            let _ = handle.close(channel_id).await;
+            return Ok(());
+        }
+
         if is_viewer_exec_request(trimmed) {
             return self.spawn_viewer_relay(channel_id, channel, session).await;
         }
@@ -854,6 +874,14 @@ impl ClientHandler {
 /// How a bridged CUA MCP session is listed among the connected clients.
 pub const CUA_SESSION_LABEL: &str = "CUA (MCP)";
 
+/// A line that tries to be a CUA command (some word starts with `--cua-` or
+/// is a bare `cua-*` command) but that [`gliff_cua::parse_exec_command`]
+/// refuses. Such a line is answered with an error, never treated as a video
+/// session request.
+fn is_malformed_cua_request(cmdline: &str) -> bool {
+    gliff_cua::parse_exec_command(cmdline).is_none() && gliff_cua::looks_like_cua_command(cmdline)
+}
+
 /// Detect a `use-as-screen` SSH viewer request (either `gliff --stdio --fullscreen`
 /// directly or `avillagran/gliff`'s `display.rs` `REMOTE_SCRIPT`).
 pub fn is_viewer_exec_request(cmdline: &str) -> bool {
@@ -1012,6 +1040,35 @@ mod tests {
             "gliff-server --cua-mcp; rm -rf ~",
         ] {
             assert_eq!(parse_exec_command(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn malformed_cua_lines_never_fall_through_to_video() {
+        use gliff_cua::looks_like_cua_command;
+
+        for line in [
+            "gliff-server --cua-mcp; rm -rf ~",
+            "gliff-server --low-bandwidth --cua-status",
+            "gliff-server --cua-mcp --stdio --fullscreen",
+            "gliff-osx --cua-install --cua-version '0.1;id'",
+            "cua-stop now",
+        ] {
+            assert!(looks_like_cua_command(line), "{line}");
+            assert!(is_malformed_cua_request(line), "{line}");
+        }
+        // Well-formed CUA commands take the CUA path, ordinary session
+        // requests the video path.
+        for line in ["gliff-server --cua-mcp", "cua-status"] {
+            assert!(!is_malformed_cua_request(line), "{line}");
+        }
+        for line in [
+            "gliff-server --stdio --output DISPLAY2",
+            "gliff --stdio --fullscreen",
+            "gliff-server --low-bandwidth",
+        ] {
+            assert!(!looks_like_cua_command(line), "{line}");
+            assert!(!is_malformed_cua_request(line), "{line}");
         }
     }
 
