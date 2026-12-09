@@ -1049,7 +1049,7 @@ mod tests {
 
         for line in [
             "gliff-server --cua-mcp; rm -rf ~",
-            "gliff-server --low-bandwidth --cua-status",
+            "gliff-server --bogus --cua-status",
             "gliff-server --cua-mcp --stdio --fullscreen",
             "gliff-osx --cua-install --cua-version '0.1;id'",
             "cua-stop now",
@@ -1057,9 +1057,14 @@ mod tests {
             assert!(looks_like_cua_command(line), "{line}");
             assert!(is_malformed_cua_request(line), "{line}");
         }
-        // Well-formed CUA commands take the CUA path, ordinary session
-        // requests the video path.
-        for line in ["gliff-server --cua-mcp", "cua-status"] {
+        // Well-formed CUA commands (including benign session flags from
+        // `--server-bin`) take the CUA path, ordinary session requests the
+        // video path.
+        for line in [
+            "gliff-server --cua-mcp",
+            "gliff-server --low-bandwidth --cua-status",
+            "cua-status",
+        ] {
             assert!(!is_malformed_cua_request(line), "{line}");
         }
         for line in [
