@@ -163,7 +163,26 @@ struct Cli {
 
 /// macOS bundle id of the unified `/Applications/Gliff.app`, reported to the
 /// driver so its Accessibility and Screen Recording grants are reused.
-const CUA_HOST_BUNDLE_ID: &str = "com.omacom.gliff";
+const CUA_HOST_BUNDLE_ID_UNIFIED: &str = "com.omacom.gliff";
+
+/// macOS bundle id of the standalone server-only `/Applications/GliffOSX.app`.
+const CUA_HOST_BUNDLE_ID_STANDALONE: &str = "com.avillagran.gliff-osx";
+
+fn host_bundle_id_for_exe(exe: Option<&Path>) -> &'static str {
+    let is_standalone = exe.is_some_and(|path| {
+        path.components().any(|component| match component {
+            std::path::Component::Normal(name) => {
+                name.to_string_lossy().eq_ignore_ascii_case("GliffOSX.app")
+            }
+            _ => false,
+        })
+    });
+    if is_standalone {
+        CUA_HOST_BUNDLE_ID_STANDALONE
+    } else {
+        CUA_HOST_BUNDLE_ID_UNIFIED
+    }
+}
 
 /// The CUA changes requested on the command line.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -202,8 +221,9 @@ fn cua_paths(data_dir: &Path) -> CuaPaths {
 }
 
 fn cua_host_options(paths: CuaPaths) -> HostOptions {
+    let bundle_id = host_bundle_id_for_exe(std::env::current_exe().ok().as_deref());
     HostOptions {
-        host_bundle_id: Some(CUA_HOST_BUNDLE_ID.into()),
+        host_bundle_id: Some(bundle_id.into()),
         ..HostOptions::new(paths)
     }
 }
@@ -228,17 +248,10 @@ async fn apply_cua_setup(setup: &CuaSetup, cua: &CuaManager) -> Result<Vec<Strin
     let mut report = Vec::new();
     let config_file = cua.paths().config_file.display().to_string();
     if let Some(mode) = setup.mode {
+        // `set_permission_mode` stops any running daemon when the mode changes
+        // so the next session starts one in the new mode.
         cua.set_permission_mode(mode).await?;
-        // A running daemon keeps the mode it started with: stop it (and its
-        // sessions) so the next session starts one in the new mode.
-        let stopped = cua.stop().await;
         report.push(format!("CUA permission mode set to {mode} ({config_file})"));
-        if stopped.stopped_daemon || stopped.disconnected_clients > 0 {
-            report.push(format!(
-                "Stopped the running CUA daemon ({} session(s) disconnected)",
-                stopped.disconnected_clients
-            ));
-        }
     }
     if let Some(enabled) = setup.enabled {
         cua.set_enabled(enabled).await?;
@@ -641,7 +654,7 @@ mod tests {
         assert!(!cua.paths().socket_path.starts_with(tmp.path()));
         assert_eq!(
             cua.options().host_bundle_id.as_deref(),
-            Some(CUA_HOST_BUNDLE_ID)
+            Some(CUA_HOST_BUNDLE_ID_UNIFIED)
         );
         assert_eq!(cua.options().override_enabled, None);
         assert!(!cua.options().per_process_endpoint);
@@ -652,8 +665,35 @@ mod tests {
         assert_eq!(setup.paths().config_file, cua.paths().config_file);
         assert_eq!(
             setup.options().host_bundle_id.as_deref(),
-            Some(CUA_HOST_BUNDLE_ID)
+            Some(CUA_HOST_BUNDLE_ID_UNIFIED)
         );
+    }
+
+    #[test]
+    fn host_bundle_id_matches_app_bundle() {
+        assert_eq!(
+            host_bundle_id_for_exe(Some(Path::new(
+                "/Applications/Gliff.app/Contents/MacOS/gliff-osx"
+            ))),
+            CUA_HOST_BUNDLE_ID_UNIFIED
+        );
+        assert_eq!(
+            host_bundle_id_for_exe(Some(Path::new(
+                "/Applications/GliffOSX.app/Contents/MacOS/gliff-osx"
+            ))),
+            CUA_HOST_BUNDLE_ID_STANDALONE
+        );
+        assert_eq!(
+            host_bundle_id_for_exe(Some(Path::new(
+                "/Applications/gliffosx.app/Contents/MacOS/gliff-osx"
+            ))),
+            CUA_HOST_BUNDLE_ID_STANDALONE
+        );
+        assert_eq!(
+            host_bundle_id_for_exe(Some(Path::new("/usr/local/bin/gliff-osx"))),
+            CUA_HOST_BUNDLE_ID_UNIFIED
+        );
+        assert_eq!(host_bundle_id_for_exe(None), CUA_HOST_BUNDLE_ID_UNIFIED);
     }
 
     #[tokio::test]
@@ -687,7 +727,7 @@ mod tests {
         assert_eq!(saved.host_bundle_id, None);
         assert_eq!(
             cua.config().unwrap().host_bundle_id.as_deref(),
-            Some(CUA_HOST_BUNDLE_ID)
+            Some(CUA_HOST_BUNDLE_ID_UNIFIED)
         );
 
         apply_cua_setup(

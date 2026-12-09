@@ -129,6 +129,8 @@ fi
 
 if is_true "$disable_cua"; then
     printf 'CUA agent control is disabled. Re-enable it anytime from the Gliff menu bar icon (or with `gliff-osx --allow-cua`).\n'
-elif is_true "$with_cua" || is_true "$allow_cua"; then
+elif is_true "$allow_cua"; then
     printf 'CUA agent control is enabled. Connect an agent with `gliff mcp <this-mac>`; disable or stop it anytime from the Gliff menu bar icon.\n'
+elif is_true "$with_cua"; then
+    printf 'cua-driver is installed. Connect an agent with `gliff mcp <this-mac>` (if CUA was previously disabled, re-enable it from the Gliff menu bar icon or with `gliff-osx --allow-cua`).\n'
 fi
