@@ -85,7 +85,7 @@ impl CuaMenuState {
                 cfg.enabled,
             ),
             item(
-                "CUA Mode: Unrestricted".into(),
+                "CUA Mode: Full Control (Unrestricted)".into(),
                 Some(CuaAction::ToggleUnrestricted),
                 cfg.enabled,
                 cfg.permission_mode == PermissionMode::Unrestricted,
@@ -688,7 +688,10 @@ mod tests {
         .items();
         assert_eq!(
             titles(&items),
-            ["Allow CUA Agent Control", "CUA Mode: Unrestricted"]
+            [
+                "Allow CUA Agent Control",
+                "CUA Mode: Full Control (Unrestricted)"
+            ]
         );
         assert!(items[0].enabled && !items[0].checked);
         assert_eq!(items[0].action, Some(CuaAction::ToggleEnabled));
