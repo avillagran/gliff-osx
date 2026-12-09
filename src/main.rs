@@ -196,7 +196,7 @@ impl CuaSetup {
 
 /// The CUA layout for gliff-osx: `cua.json` and the managed `bin/cua-driver`
 /// live in the data directory; each server process's daemon listens on its
-/// own `p-<pid>.sock` under `~/Library/Caches/gliff/`.
+/// own `p-<pid>.sock` under `~/Library/Application Support/gliff/run/`.
 fn cua_paths(data_dir: &Path) -> CuaPaths {
     CuaPaths::default_for_host(Some(data_dir))
 }
