@@ -31,7 +31,7 @@ clap = { version = "4", features = ["derive"] }
 dirs = "6"
 
 # Embedded SSH server (pure Rust + ring, no macOS Remote Login / sshd required)
-russh = { version = "0.63", default-features = false, features = ["ring", "rsa"] }
+russh = { version = "0.67.1", default-features = false, features = ["ring", "rsa"] }
 rand = "0.10"
 
 [dev-dependencies]
